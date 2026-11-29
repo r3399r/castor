@@ -794,7 +794,8 @@ describe('payment', () => {
       expect(await subscriptionsOf(userId)).toHaveLength(2);
     });
 
-    // ECPay retries a failed charge up to six times before giving up.
+    // ECPay does not retry inside the period: the charge waits for the
+    // next scheduled one, and they give up after six failures in all.
     // Revoking on the first failure would cut short days already paid for.
     it('leaves an active agreement and its entitlement alone when a renewal fails', async () => {
       const userId = await seedUser();
@@ -881,6 +882,48 @@ describe('payment', () => {
         .from(paymentOrderTable)
         .where(eq(paymentOrderTable.userId, userId));
       expect(order.status).toBe('active');
+    });
+
+    /**
+     * The other direction, which is just as important: an agreement ECPay
+     * has already stopped must still leave `active`.
+     *
+     * ECPay ends an agreement itself once ExecTimes runs out and then
+     * refuses a Cancel for it. While that refusal threw, the cancel
+     * button answered 502 every time and the row could never leave
+     * `active` -- which also blocks every purchase, because checkout
+     * refuses a second kind of access while an agreement is live. The
+     * account had no way forward at all.
+     */
+    it('cancels locally when ECPay has already stopped the agreement', async () => {
+      const userId = await seedUser();
+      await seedOrder(userId, { status: 'active' });
+      await getDb().insert(userSubscriptionTable).values({
+        userId,
+        plan: 'monthly',
+        status: 'active',
+        currentPeriodStart: new Date(Date.now() - 20 * DAY_MS),
+        currentPeriodEnd: new Date(Date.now() + 2 * DAY_MS),
+        createdAt: new Date(),
+      });
+      vi.mocked(verifyIdTokenUid).mockResolvedValue(FIXTURE_UID);
+      vi.mocked(cancelPeriodOrder).mockResolvedValue('alreadyStopped');
+
+      const res = await app.request('/api/subscription/cancel', { method: 'POST' });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ autoRenew: false });
+
+      const [order] = await getDb()
+        .select()
+        .from(paymentOrderTable)
+        .where(eq(paymentOrderTable.userId, userId));
+      expect(order.status).toBe('cancelled');
+      expect(order.cancelledAt).not.toBeNull();
+      // Entitlement is untouched, exactly as after a cancel ECPay
+      // performed: the days paid for are still paid for.
+      expect((await subscriptionsOf(userId))[0].currentPeriodEnd.getTime()).toBeGreaterThan(
+        Date.now()
+      );
     });
 
     // A subscription granted by hand has no agreement behind it, and

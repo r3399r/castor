@@ -99,7 +99,15 @@ export const cancelOrdersSupersededByDayPass = async (db: Db): Promise<number> =
   let cancelled = 0;
   for (const order of orders) {
     try {
-      await cancelPeriodOrder(order.merchantTradeNo);
+      // 'alreadyStopped' is success here too, and it matters more than
+      // anywhere else: this runs nightly, so an agreement ECPay had
+      // finished with would otherwise be retried and logged as a failure
+      // every night for as long as the row existed.
+      if ((await cancelPeriodOrder(order.merchantTradeNo)) === 'alreadyStopped')
+        console.log(
+          `ECPay had already stopped superseded order ${order.id} ` +
+            `(${order.merchantTradeNo}), cancelling it locally`
+        );
     } catch (error) {
       // Left active on purpose, so tomorrow's run tries again. Marking it
       // cancelled locally after a failed cancel would be the worst

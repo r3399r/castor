@@ -1,6 +1,7 @@
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildPeriodCheckoutParams,
+  cancelPeriodOrder,
   decryptData,
   dotNetUrlEncode,
   encryptData,
@@ -207,5 +208,74 @@ describe('buildPeriodCheckoutParams', () => {
     const p = params();
     expect(p.ReturnURL).toBe('https://example.test/api/webhook/ecpay/notify');
     expect(p.PeriodReturnURL).toBe('https://example.test/api/webhook/ecpay/period');
+  });
+});
+
+/**
+ * Cancelling an agreement ECPay has already ended.
+ *
+ * ECPay stops an agreement by itself once ExecTimes runs out, and then
+ * rejects a Cancel for it. Treating that rejection as an error left the
+ * cancel button answering 502 for good on 2026-11-29: payment_order
+ * stayed `active`, and an `active` order also blocks buying anything
+ * else, so the account had no way forward at all.
+ */
+describe('cancelPeriodOrder', () => {
+  const periodAction = (
+    result: Record<string, unknown> | undefined,
+    envelope: Record<string, unknown> = { TransCode: 1, TransMsg: 'Success' }
+  ) =>
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        MerchantID: '3002607',
+        ...envelope,
+        ...(result === undefined ? {} : { Data: encryptData(result) }),
+      }),
+    } as Response);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('reports a cancellation ECPay performed', async () => {
+    periodAction({ RtnCode: 1, RtnMsg: 'Success' });
+    await expect(cancelPeriodOrder('CSTEST1')).resolves.toBe('cancelled');
+  });
+
+  // The code their AIO page documents for this, 2900: 「若 RtnCode=90100149
+  // 時，代表該訂單狀態已被停用」.
+  it('reads the documented already-disabled code as already stopped', async () => {
+    periodAction({ RtnCode: 90100149, RtnMsg: 'anything at all' });
+    await expect(cancelPeriodOrder('CSTEST1')).resolves.toBe('alreadyStopped');
+  });
+
+  // The ECPG endpoint we actually call publishes no code list, so the
+  // sentence has to be enough on its own. This is verbatim what a real
+  // exhausted testDaily agreement answered.
+  it('reads their own sentence when the code is undocumented', async () => {
+    periodAction({ RtnCode: 10100050, RtnMsg: '該訂單狀態為停用中' });
+    await expect(cancelPeriodOrder('CSTEST1')).resolves.toBe('alreadyStopped');
+  });
+
+  it('reads it from the envelope too, where the Data may not arrive', async () => {
+    periodAction(undefined, { TransCode: 0, TransMsg: '該訂單狀態為停用中' });
+    await expect(cancelPeriodOrder('CSTEST1')).resolves.toBe('alreadyStopped');
+  });
+
+  // The direction that must keep throwing: anything else means the
+  // agreement may still charge, and cancelling locally would tell the
+  // user they are safe while their card keeps being billed.
+  it('still throws for a rejection that does not mean already-stopped', async () => {
+    periodAction({ RtnCode: 10100058, RtnMsg: '找不到對應的資料' });
+    await expect(cancelPeriodOrder('CSTEST1')).rejects.toThrow(/rtnCode=10100058/);
+  });
+
+  it('carries the code into the error, which the first real failure did not', async () => {
+    periodAction({ RtnCode: 10100058, RtnMsg: '找不到對應的資料' });
+    // The 2026-11-29 log held ECPay's sentence and nothing else, so the
+    // one documented thing about the failure -- its number -- was lost.
+    await expect(cancelPeriodOrder('CSTEST1')).rejects.toThrow(/10100058/);
   });
 });

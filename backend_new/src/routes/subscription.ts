@@ -205,7 +205,16 @@ export const subscription = new Hono<UserEnv>()
     // hand has no payment order behind it, and the caller's intent --
     // "stop renewing me" -- is already true.
     if (order !== undefined) {
-      await cancelPeriodOrder(order.merchantTradeNo);
+      // An agreement ECPay has already stopped is cancelled as normal:
+      // the outcome the caller asked for is the one they get, and the
+      // row has to leave `active` or nothing can be bought afterwards.
+      // Logged because it means ECPay ended the agreement without us --
+      // ExecTimes exhausted, or charges that kept failing.
+      if ((await cancelPeriodOrder(order.merchantTradeNo)) === 'alreadyStopped')
+        console.log(
+          `POST /api/subscription/cancel: ECPay had already stopped order ${order.id} ` +
+            `(${order.merchantTradeNo}), cancelling it locally`
+        );
       await db
         .update(paymentOrderTable)
         .set({ status: ORDER_STATUS_CANCELLED, cancelledAt: new Date(), updatedAt: new Date() })

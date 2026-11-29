@@ -328,7 +328,14 @@ export const payment = new Hono<UserEnv>()
     // Done after the insert so that a refusal from ECPay rolls the whole
     // request back and leaves nothing half-changed.
     if (live !== undefined) {
-      await cancelPeriodOrder(live.merchantTradeNo);
+      // Also fine if ECPay had already stopped it: the point is that the
+      // old agreement cannot charge again, and a 502 here would block
+      // changing plan for good.
+      if ((await cancelPeriodOrder(live.merchantTradeNo)) === 'alreadyStopped')
+        console.log(
+          `POST /api/payment/checkout: ECPay had already stopped order ${live.id} ` +
+            `(${live.merchantTradeNo}), cancelling it locally`
+        );
       await db
         .update(paymentOrderTable)
         .set({ status: ORDER_STATUS_CANCELLED, cancelledAt: now, updatedAt: now })

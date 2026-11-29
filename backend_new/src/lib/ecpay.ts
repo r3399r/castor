@@ -455,6 +455,39 @@ type PeriodActionResult = {
 };
 
 /**
+ * What ECPay's side of a cancellation came to.
+ *
+ * `alreadyStopped` is not a failure. The caller asked for the charging to
+ * stop, and it has stopped -- so the local cancel must go ahead exactly
+ * as it would after a cancellation we performed ourselves. ECPay ends an
+ * agreement by itself when ExecTimes runs out (and, per their 2868, after
+ * enough failed charges), and the first agreement that ever did this made
+ * the cancel button answer 502 for good: payment_order stayed `active`
+ * with no way out of that state, which also blocks buying anything else,
+ * because checkout refuses a second kind of access with
+ * CANCEL_AUTORENEW_FIRST.
+ */
+export type PeriodCancelOutcome = 'cancelled' | 'alreadyStopped';
+
+/**
+ * ECPay's code for "that agreement is already disabled".
+ *
+ * Documented on the AIO page for this action -- 2900: 「若 RtnCode=90100149
+ * 時，代表該訂單狀態已被停用，所以回傳作業失敗。」 -- but *not* on 12130,
+ * the ECPG page for the endpoint this actually calls, which has no code
+ * list at all (its codes live in the merchant back office). So the
+ * message is read as well as the code: a real testDaily agreement ECPay
+ * had finished with answered 「該訂單狀態為停用中」 on 2026-11-29, and
+ * that has to be understood as already-stopped whichever number arrives
+ * beside it. 停用 is ECPay's word for the agreement being switched off,
+ * so it cannot be matched by a rejection that means anything else.
+ */
+const RTN_CODE_ALREADY_DISABLED = 90100149;
+
+const alreadyStopped = (code: number | undefined, message: string | undefined): boolean =>
+  code === RTN_CODE_ALREADY_DISABLED || message?.includes('停用') === true;
+
+/**
  * Stops ECPay charging a recurring agreement.
  *
  * One-way: ECPay cannot re-enable a cancelled order, only a new one can
@@ -467,8 +500,14 @@ type PeriodActionResult = {
  * and the encrypted RtnCode (did the cancellation happen). Checking only
  * the first reports success for a cancellation that never took effect,
  * and the user keeps being charged.
+ *
+ * A rejection carries its code into the thrown message. Without it the
+ * only trace of the 2026-11-29 failure was ECPay's own sentence, and
+ * their code -- the one thing documented anywhere -- was invisible.
  */
-export const cancelPeriodOrder = async (merchantTradeNo: string): Promise<void> => {
+export const cancelPeriodOrder = async (
+  merchantTradeNo: string
+): Promise<PeriodCancelOutcome> => {
   const merchantId = requiredEnv('ECPAY_MERCHANT_ID');
 
   const res = await fetch(endpoints().periodAction, {
@@ -487,16 +526,22 @@ export const cancelPeriodOrder = async (merchantTradeNo: string): Promise<void> 
     throw new BadGatewayError(`ECPay cancel failed: HTTP ${res.status}`, 'ECPAY_CANCEL_FAILED');
 
   const body = (await res.json()) as PeriodActionResponse;
-  if (body.TransCode !== 1 || body.Data === undefined)
+  if (body.TransCode !== 1 || body.Data === undefined) {
+    if (alreadyStopped(undefined, body.TransMsg)) return 'alreadyStopped';
     throw new BadGatewayError(
-      `ECPay cancel rejected: ${body.TransMsg ?? 'no message'}`,
+      `ECPay cancel rejected: transCode=${body.TransCode} ${body.TransMsg ?? 'no message'}`,
       'ECPAY_CANCEL_FAILED'
     );
+  }
 
   const result = decryptData<PeriodActionResult>(body.Data);
-  if (result.RtnCode !== 1)
+  if (result.RtnCode !== 1) {
+    if (alreadyStopped(result.RtnCode, result.RtnMsg)) return 'alreadyStopped';
     throw new BadGatewayError(
-      `ECPay cancel rejected: ${result.RtnMsg ?? 'no message'}`,
+      `ECPay cancel rejected: rtnCode=${result.RtnCode} ${result.RtnMsg ?? 'no message'}`,
       'ECPAY_CANCEL_FAILED'
     );
+  }
+
+  return 'cancelled';
 };

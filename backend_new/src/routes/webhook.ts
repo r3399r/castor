@@ -234,9 +234,13 @@ const recordNotification = async (db: Db, payload: Payload, source: string): Pro
   if (!paid) {
     // A declined *first* authorisation means ECPay never scheduled
     // anything, so the agreement is dead on arrival. A declined renewal
-    // is different: ECPay retries and gives up only after six
-    // consecutive failures, so the agreement stays active and the
-    // subscription lapses by itself at the end of the period already
+    // is different, and not in the way this comment used to claim: ECPay
+    // does not retry inside the period at all -- the charge waits for the
+    // next scheduled one, and forcing an earlier attempt means calling
+    // ReAuth ourselves -- and they end the agreement once six charges
+    // have failed (2868: 「達六次」, from the second charge onward,
+    // ReAuth failures included). So the agreement stays active here and
+    // the subscription lapses by itself at the end of the period already
     // paid for. Nothing here revokes access early -- the user has paid
     // for the days they are in.
     if (order.status !== ORDER_STATUS_ACTIVE)

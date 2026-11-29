@@ -12,9 +12,14 @@ import { TransactionEnv } from 'src/middleware/transaction';
  * Only `created` and `cancelled` are ours to set directly. `active` and
  * `failed` are decided by what the provider tells us, and `terminated`
  * is the provider giving up on its own (executions exhausted, card
- * expired, or six consecutive failures) -- we only ever learn about it
- * from a notification that stops arriving, which is why nothing in the
- * code writes it today. See db/table/payment_order.sql.
+ * expired, or six failed charges). Nothing writes it today, and the
+ * reason is worth keeping straight: an agreement ECPay ends does not
+ * announce itself, it just stops producing notifications. The one moment
+ * we hear about it is a Cancel rejected with 「該訂單狀態為停用
+ * 中」, and that is recorded as `cancelled` -- what the user asked for
+ * and what had already happened agree, and a status the UI has never
+ * rendered is not worth introducing to say so. See
+ * db/table/payment_order.sql.
  */
 export const ORDER_STATUS_CREATED = 'created';
 export const ORDER_STATUS_ACTIVE = 'active';
