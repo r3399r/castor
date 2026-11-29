@@ -98,20 +98,49 @@ const pick = (payload: Payload, ...names: string[]): string | undefined => {
  * The value that makes processing a notification idempotent.
  *
  * ECPay retries anything it did not get `1|OK` for, so without this a
- * retry would hand out a second subscription period. `gwsr` is the
- * authorisation number the recurring notification carries; the first
- * notification is an ordinary checkout result and may arrive without
- * one, so it falls back to ECPay's trade number. The `T` prefix keeps
- * the two value spaces from ever colliding.
+ * retry would hand out a second subscription period. Three sources, in
+ * descending order of how specific they are, each prefixed so the value
+ * spaces can never collide:
  *
- * undefined only for a declined authorisation, which has no number of
- * either kind -- and which grants nothing, so needs no deduplication.
+ *   gwsr -- the authorisation number. Exactly what is wanted when it is
+ *     there, and it is what the first authorisation carries.
+ *   T + TradeNo -- ECPay's trade number for the transaction.
+ *   P + MerchantTradeNo + # + TotalSuccessTimes -- the agreement plus
+ *     which charge of it this is.
+ *
+ * The third tier is not belt-and-braces; it is the tier that renewals
+ * actually land in. A real testDaily renewal on 2026-11-29 arrived with
+ * RtnCode=1, a usable auth_code and process_date, and *neither* gwsr nor
+ * TradeNo: gwsr is an Int in their field list, and an unusable one
+ * arrives as `0`, which `clean` drops -- correctly, because every period
+ * of every agreement would share it, so keying on it would file the
+ * second charge as a duplicate of the first. TradeNo appears only in the
+ * YAML half of ECPay's page for this notification, not in the field
+ * table, and did not arrive either. Without a third tier the charge was
+ * recorded, refused a grant, and acknowledged with `1|OK` -- so ECPay
+ * never resent it and a paid-for period was simply lost.
+ *
+ * TotalSuccessTimes ("已執行成功次數") makes that tier safe: ECPay sends
+ * one notification per period, the count rises by one per successful
+ * charge, and a resend of the same notification carries the same count.
+ * It is absent from the first authorisation, which is why it is last --
+ * there it would key every agreement's opening charge the same way.
+ *
+ * undefined only for a declined authorisation, which grants nothing and
+ * so needs no deduplication.
  */
 const dedupeKey = (payload: Payload): string | undefined => {
-  const gwsr = clean(payload.gwsr);
+  const gwsr = pick(payload, 'gwsr', 'Gwsr');
   if (gwsr !== undefined) return gwsr;
-  const tradeNo = clean(payload.TradeNo);
-  return tradeNo === undefined ? undefined : `T${tradeNo}`;
+
+  const tradeNo = pick(payload, 'TradeNo');
+  if (tradeNo !== undefined) return `T${tradeNo}`;
+
+  const times = pick(payload, 'TotalSuccessTimes');
+  const merchantTradeNo = clean(payload.MerchantTradeNo);
+  return times === undefined || merchantTradeNo === undefined
+    ? undefined
+    : `P${merchantTradeNo}#${times}`;
 };
 
 // The recurring notification calls it Amount, the first one TradeAmt.
@@ -223,7 +252,10 @@ const recordNotification = async (db: Db, payload: Payload, source: string): Pro
     // on every retry. Refusing to grant is the recoverable direction:
     // it is visible to the user and fixable by hand, whereas a silent
     // double grant is neither.
-    console.error(`${source}: paid notification with no gwsr or TradeNo, refusing to grant`);
+    console.error(
+      `${source}: paid notification with nothing to deduplicate on, refusing to grant; ` +
+        `fields=${Object.keys(payload).join(',')}`
+    );
     return;
   }
 

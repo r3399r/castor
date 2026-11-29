@@ -737,6 +737,63 @@ describe('payment', () => {
       expect(await subscriptionsOf(userId)).toHaveLength(2);
     });
 
+    /**
+     * The shape ECPay's scheduler really sends, which is not the shape
+     * their field table promises.
+     *
+     * The first real renewal this codebase ever received (testDaily,
+     * 2026-11-29) had RtnCode=1, an auth_code and a process_date, and no
+     * usable gwsr or TradeNo at all. Every test above hands the handler a
+     * gwsr, so the one case production hits was the one case uncovered:
+     * the charge was recorded, the grant refused, and `1|OK` returned --
+     * which tells ECPay never to resend it. Money taken, period lost.
+     */
+    const gwsrlessRenewal = (totalSuccessTimes: string) =>
+      notification({
+        MerchantID: '3002607',
+        MerchantTradeNo: 'CSTEST1',
+        RtnCode: '1',
+        RtnMsg: 'success',
+        Amount: '199',
+        // As an unusable Int arrives, and with no TradeNo beside it.
+        gwsr: '0',
+        process_date: '2024/04/12 15:30:23',
+        auth_code: '777777',
+        TotalSuccessTimes: totalSuccessTimes,
+      });
+
+    it('grants a renewal that arrives without a gwsr or a TradeNo', async () => {
+      const userId = await seedUser();
+      await seedOrder(userId, { status: 'active' });
+
+      const res = await postWebhook('/api/webhook/ecpay/period', gwsrlessRenewal('2'));
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('1|OK');
+
+      const [period] = await subscriptionsOf(userId);
+      expect(period.status).toBe('active');
+      expect(period.currentPeriodEnd.getTime()).toBeGreaterThan(Date.now());
+    });
+
+    // The reason `0` cannot simply be accepted as the key: it is the same
+    // on every charge of every agreement, so the second period would be
+    // filed as a duplicate of the first. The agreement and the charge
+    // count identify it instead.
+    it('deduplicates a gwsr-less renewal without merging distinct periods', async () => {
+      const userId = await seedUser();
+      await seedOrder(userId, { status: 'active' });
+
+      await postWebhook('/api/webhook/ecpay/period', gwsrlessRenewal('2'));
+      // The same notification resent, which is what a missing `1|OK`
+      // would cause: one period, not two.
+      await postWebhook('/api/webhook/ecpay/period', gwsrlessRenewal('2'));
+      expect(await subscriptionsOf(userId)).toHaveLength(1);
+
+      // The next period, distinguishable only by the count.
+      await postWebhook('/api/webhook/ecpay/period', gwsrlessRenewal('3'));
+      expect(await subscriptionsOf(userId)).toHaveLength(2);
+    });
+
     // ECPay retries a failed charge up to six times before giving up.
     // Revoking on the first failure would cut short days already paid for.
     it('leaves an active agreement and its entitlement alone when a renewal fails', async () => {
