@@ -39,7 +39,7 @@ import {
 } from '@/lib/guardianArtwork'
 import { apiFetch, apiPost } from '@/lib/api'
 import { useAuth } from '@/contexts/AuthContext'
-import { isBetaMode, resolveEntitlement, resolveSubscriberOnly } from '@/lib/beta'
+import { resolveEntitlement, resolveSubscriberOnly } from '@/lib/beta'
 import { useGrowthBonus } from '@/hooks/useGrowthBonus'
 import SupportNote from './SupportNote'
 // The screen's arithmetic -- what the slider caps at, and the XP an
@@ -199,10 +199,10 @@ export default function BoxClient() {
    * so neither rule exists twice.
    *
    *   bonusAccess -- the growth bonus, which beta opens.
-   *   vipAccess   -- the subscriber-only egg, which beta does not. It is
-   *     hidden outright under beta (see visibleSpecies below); this
-   *     keeps the button honest for an egg already owned when the flag
-   *     went on, and matches what POST /store/redeem enforces.
+   *   vipAccess   -- the subscriber-only egg, which beta does not. Beta
+   *     shows that egg locked by `betaLocked` instead (see the store
+   *     grid below), so this answers for it outside beta and for a
+   *     pre-beta owner, and matches what POST /store/redeem enforces.
    *
    * `entitled`, not `active`: cancelling auto-renew flips the period to
    * `cancelled` immediately while the days already paid for keep running,
@@ -242,31 +242,30 @@ export default function BoxClient() {
   }, [maxInvestablePoints])
 
   /**
-   * The catalogue as this user may see it.
+   * The catalogue, whole -- no filter, on either tab.
    *
-   * Beta does not include the subscriber-only egg, so it is dropped from
-   * both the store and the collection rather than shown locked -- an egg
-   * nobody can obtain reads as a bug, and "訂閱會員限定" is a worse answer
-   * still on a site that is not selling subscriptions.
+   * Beta dropped every `requiresSubscription` egg from the store and the
+   * collection until 2026-12-01. It now shows the entire shelf and sells
+   * the few eggs the server says it sells: each card reads
+   * `egg.betaLocked` and disables its own button. An egg missing from the
+   * store reads as a bug, while a locked one reads as a roadmap -- and
+   * the VIP egg's "成為訂閱會員後即可兌換" was a worse answer still on a
+   * site whose /subscription sells nothing under beta.
    *
-   * `|| egg.owned` keeps it for someone who already had it when the flag
-   * went on: hiding a spirit its owner is growing would be the one way
-   * this filter could lose something. Their /box also keeps counting it,
-   * which matters because the collection total below is
-   * `collection.length * MAX_LEVEL` -- for everyone else that total now
-   * drops by one level-set, which is correct, since 100% would otherwise
-   * be unreachable for the whole of beta.
+   * Nothing here reads a beta flag any more, which is the part worth
+   * keeping: `NEXT_PUBLIC_BETA_MODE` is a build-time copy of the
+   * Lambda's `BETA_MODE` and the two are set in different places, so a
+   * shelf deciding for itself what is for sale could offer an egg that
+   * POST /store/redeem then refuses.
    *
-   * Filtered once, here, for both tabs: two filters are two chances for
-   * the store and the collection to disagree about what exists.
+   * Consequence to expect: the collection total below is
+   * `collection.length * MAX_LEVEL` over all eight species again, so
+   * 100% is unreachable while beta sells three of them. That is the
+   * pre-beta arithmetic, and the shelf now says why.
    */
-  const visibleSpecies = isBetaMode()
-    ? species.filter((egg) => !egg.requiresSubscription || egg.owned)
-    : species
-
   // Started species first, so the collection opens on what the user has
   // actually been growing.
-  const collection = [...visibleSpecies].sort(
+  const collection = [...species].sort(
     (a, b) => Number((b.level ?? 0) > 0) - Number((a.level ?? 0) > 0),
   )
 
@@ -286,9 +285,17 @@ export default function BoxClient() {
 
   const confirmRedeem = async () => {
     if (eggToExchange === null) return
-    // This is intentionally a frontend-only product gate. Keeping the
-    // check beside the mutation as well as on the card prevents a dialog
+    // Both of these are intentionally frontend-only product gates;
+    // POST /store/redeem enforces each of them itself. Keeping them
+    // beside the mutation as well as on the card prevents a dialog
     // opened under stale client state from submitting.
+    //
+    // betaLocked first, matching the card: for the VIP egg under beta
+    // the membership sentence is the wrong thing to say.
+    if (eggToExchange.betaLocked) {
+      setActionError('這顆蛋要等正式版才能兌換。')
+      return
+    }
     if (eggToExchange.requiresSubscription && vipAccess !== true) {
       setActionError('這顆 VIP 蛋僅限訂閱會員兌換。')
       return
@@ -718,7 +725,7 @@ export default function BoxClient() {
                 </RewardBanner>
               )}
               <div className="sp-store-grid">
-                {visibleSpecies.map((egg) => {
+                {species.map((egg) => {
                   const pointsNeeded = Math.max(egg.cost - availablePoints, 0)
                   const canAfford = availablePoints >= egg.cost
                   const isOwned = egg.owned
@@ -726,8 +733,14 @@ export default function BoxClient() {
                   // would need no change here, and renaming this one's
                   // code cannot unlock it.
                   const isVip = egg.requiresSubscription
-                  const checkingVipAccess = isVip && vipAccess === null
-                  const vipLocked = isVip && vipAccess === false
+                  // Not for sale yet, as the server reports it. It
+                  // outranks the subscriber rule on this card: an egg
+                  // beta is not selling at all has nothing to say about
+                  // membership, and "成為訂閱會員後即可兌換" would link
+                  // to a /subscription that sells nothing under beta.
+                  const betaLocked = egg.betaLocked
+                  const checkingVipAccess = isVip && !betaLocked && vipAccess === null
+                  const vipLocked = isVip && !betaLocked && vipAccess === false
                   const art = artworkFor(egg.code)
                   return (
                     <Card key={egg.id} className="sp-store-card">
@@ -766,6 +779,11 @@ export default function BoxClient() {
                             ? '訂閱會員可取得的限定精靈；滿級後可任選公益類別支持。'
                             : '孵化並培育這顆蛋，逐步解鎖精靈與牠的專屬棲地。'}
                         </p>
+                        {betaLocked && !isOwned && (
+                          <p className="sp-vip-lock-note">
+                            beta 版先開放部分精靈，其餘會在正式版開放兌換。
+                          </p>
+                        )}
                         {vipLocked && !isOwned && (
                           <p className="sp-vip-lock-note">
                             成為訂閱會員後即可兌換。
@@ -782,7 +800,10 @@ export default function BoxClient() {
                               {formatNumber(egg.cost)} 點
                             </strong>
                           </div>
-                          {!isOwned && !canAfford && (
+                          {/* Not for an egg beta is not selling: "還差
+                              N 點" invites someone to go and earn
+                              points this card will not take. */}
+                          {!isOwned && !canAfford && !betaLocked && (
                             <>
                               <Progress
                                 value={availablePoints}
@@ -798,6 +819,7 @@ export default function BoxClient() {
                             variant={isOwned ? 'secondary' : 'primary'}
                             disabled={
                               isOwned ||
+                              betaLocked ||
                               !canAfford ||
                               checkingVipAccess ||
                               vipLocked
@@ -806,13 +828,15 @@ export default function BoxClient() {
                           >
                             {isOwned
                               ? '已擁有'
-                              : checkingVipAccess
-                                ? '確認會員狀態…'
-                                : vipLocked
-                                  ? '訂閱會員限定'
-                                  : canAfford
-                                    ? '兌換'
-                                    : '積分不足'}
+                              : betaLocked
+                                ? '正式版才能購買'
+                                : checkingVipAccess
+                                  ? '確認會員狀態…'
+                                  : vipLocked
+                                    ? '訂閱會員限定'
+                                    : canAfford
+                                      ? '兌換'
+                                      : '積分不足'}
                           </Button>
                         </div>
                       </div>

@@ -67,10 +67,12 @@ export function resolveEntitlement(
  * Paid access that beta does **not** grant: a real, bought subscription.
  *
  * The VIP egg is the one paid feature beta leaves closed, so it asks
- * this instead of resolveEntitlement. It is also hidden from the store
- * and the collection under beta (`BoxClient`), which is the product
- * decision; this is what keeps the button honest for the rows that do
- * stay visible -- an egg a user already owned before the flag went on.
+ * this instead of resolveEntitlement. Under beta that egg is also one of
+ * the ones beta does not sell, and `BoxClient` shows it disabled on the
+ * server's own `betaLocked` rather than on this -- it was hidden from
+ * the store and the collection outright until 2026-12-01. So this
+ * answers for the egg outside beta, and for someone who already owned it
+ * when the flag went on.
  *
  * `POST /store/redeem` enforces the same thing and is the actual gate:
  * the egg's `category_id` is NULL, which is what lets its owner direct
