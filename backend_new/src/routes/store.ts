@@ -11,6 +11,7 @@ import {
   userGuardianTable,
   userTable,
 } from 'src/db/schema';
+import { isBetaLocked } from 'src/lib/beta';
 import { findEntitledSubscription } from 'src/lib/subscription';
 import { BadRequestError, NotFoundError } from 'src/model/error';
 import { UserEnv } from 'src/middleware/requireUser';
@@ -44,6 +45,11 @@ export const guardianSpeciesSchema = z.object({
     .nullable()
     .describe(
       'The donation category this species supports, or null for one tied to none -- the VIP egg, whose owner picks at LV5. The only name of a cause this response carries; a `theme` column held a copy of it until 2026-11-21, and null is what the shelf renders as "any category"'
+    ),
+  betaLocked: z
+    .boolean()
+    .describe(
+      'On the shelf but not for sale: beta opens only the few codes in BETA_SALE_SPECIES_CODES, and the rest are shown with the button disabled rather than hidden. Always false outside BETA_MODE; POST /store/redeem answers BETA_LOCKED for one that is true'
     ),
   owned: z.boolean(),
   level: z
@@ -96,7 +102,7 @@ const redeemDoc = describeRoute({
     },
     400: {
       description:
-        'Already owned (ALREADY_OWNED), subscriber-only without paid access (SUBSCRIPTION_REQUIRED), or not enough points (INSUFFICIENT_POINTS) -- the code in the body says which',
+        'Already owned (ALREADY_OWNED), subscriber-only without paid access (SUBSCRIPTION_REQUIRED), not on sale during beta (BETA_LOCKED), or not enough points (INSUFFICIENT_POINTS) -- the code in the body says which',
     },
     401: { description: 'No valid identity' },
     404: { description: 'No such species, or it is not on sale' },
@@ -154,6 +160,11 @@ export const store = new Hono<UserEnv>()
         s.categoryId !== null && s.categoryName !== null
           ? { id: s.categoryId, name: s.categoryName }
           : null,
+      // Computed here rather than left to the client: the webapp has a
+      // beta flag of its own (`NEXT_PUBLIC_BETA_MODE`, build-time) and
+      // the two are set in different places, so a shelf deciding this
+      // for itself could offer an egg this endpoint then refuses.
+      betaLocked: isBetaLocked(s.code),
       owned: levelBySpeciesId.has(s.id),
       level: levelBySpeciesId.get(s.id) ?? null,
     }));
@@ -196,15 +207,29 @@ export const store = new Hono<UserEnv>()
     // uses for the XP bonus.
     //
     // findEntitledSubscription and deliberately NOT hasPaidAccess: this
-    // is the one paid feature BETA_MODE leaves closed. The egg is hidden
-    // from /box under beta, which is the product decision, and this is
-    // what makes it a decision rather than a suggestion -- the paragraph
-    // above is the reason the UI cannot be the gate here.
+    // is the one paid feature BETA_MODE leaves closed. Under beta /box
+    // shows the egg with its button disabled (it was hidden outright
+    // until 2026-12-01), and this is what makes that a decision rather
+    // than a suggestion -- the paragraph above is the reason the UI
+    // cannot be the gate here.
     if (species.requiresSubscription) {
       const entitled = await findEntitledSubscription(db, user.id);
       if (entitled === undefined)
         throw new BadRequestError('subscription required for this guardian', 'SUBSCRIPTION_REQUIRED');
     }
+
+    // Beta sells a few of the eggs and shows the rest locked, so this is
+    // the gate behind that label -- and it is a server gate for the same
+    // reason the one above is: a redeemed egg ends at LV5 in a real
+    // donation to its category, and the categories beta leaves closed
+    // are the ones whose organisation list is not ready. Points plus a
+    // crafted POST must not be enough to reach a dead end that pays out.
+    //
+    // After the subscriber check, not before it: the VIP egg is both,
+    // and SUBSCRIPTION_REQUIRED is the rule that outlives beta, so it
+    // stays the answer for that egg. A regression test pins it.
+    if (isBetaLocked(species.code))
+      throw new BadRequestError('species is not for sale during beta', 'BETA_LOCKED');
 
     if (user.totalPoints < species.cost) throw new BadRequestError('insufficient points', 'INSUFFICIENT_POINTS');
 

@@ -18,6 +18,7 @@ import {
   getStoreSpeciesResponseSchema,
   postStoreRedeemResponseSchema,
 } from 'src/routes/store';
+import { BETA_SALE_SPECIES_CODES } from 'src/lib/beta';
 
 type GetStoreSpeciesResponse = z.infer<typeof getStoreSpeciesResponseSchema>;
 type PostRedeemResponse = z.infer<typeof postStoreRedeemResponseSchema>;
@@ -203,6 +204,39 @@ describe('store routes', () => {
       expect(body.data.find((s) => s.code === 'fennec')?.requiresSubscription).toBe(true);
     });
 
+    // Beta shows the whole shelf and sells a few of it, so the card
+    // needs to be told which of the two an egg is. Reported per row by
+    // the server and not worked out by the client: the webapp's own beta
+    // flag is a separate, build-time copy, and a shelf deciding this for
+    // itself could offer an egg POST /redeem then refuses.
+    it('reports nothing beta-locked outside beta, whatever the code', async () => {
+      await seedUser(50);
+      await seedSpecies({ code: 'cat', sortOrder: 0 });
+      await seedSpecies({ code: 'fennec', sortOrder: 1, requiresSubscription: true });
+
+      const body = (await (await getSpecies()).json()) as GetStoreSpeciesResponse;
+      expect(body.data.every((s) => s.betaLocked === false)).toBe(true);
+    });
+
+    it('reports only the eggs beta sells as unlocked under BETA_MODE', async () => {
+      process.env.BETA_MODE = 'true';
+      try {
+        await seedUser(50);
+        const [onSale] = BETA_SALE_SPECIES_CODES;
+        await seedSpecies({ code: onSale, sortOrder: 0 });
+        await seedSpecies({ code: 'fennec', sortOrder: 1, requiresSubscription: true });
+
+        const body = (await (await getSpecies()).json()) as GetStoreSpeciesResponse;
+        // Still listed, both of them -- the locked egg is shown with its
+        // button disabled, not dropped off the shelf.
+        expect(body.data).toHaveLength(2);
+        expect(body.data.find((s) => s.code === onSale)?.betaLocked).toBe(false);
+        expect(body.data.find((s) => s.code === 'fennec')?.betaLocked).toBe(true);
+      } finally {
+        delete process.env.BETA_MODE;
+      }
+    });
+
     // The collection view sorts by progress, so it needs the grown level
     // and not merely the fact of ownership.
     it('reports the grown level of an owned species', async () => {
@@ -334,10 +368,15 @@ describe('store routes', () => {
 
     // The subscriber-only egg is the one paid feature BETA_MODE leaves
     // closed, so this is a deliberate asymmetry with the analysis gate
-    // and the growth bonus, both of which beta opens. /box hides the egg
-    // under beta, and this is what stops points plus a crafted POST
-    // being enough -- the egg's category_id is NULL, which is what lets
-    // its owner direct a real donation anywhere.
+    // and the growth bonus, both of which beta opens. /box shows the egg
+    // with its button disabled, and this is what stops points plus a
+    // crafted POST being enough -- the egg's category_id is NULL, which
+    // is what lets its owner direct a real donation anywhere.
+    //
+    // It also pins the order of the two refusals. Beta does not sell
+    // this egg either, so BETA_LOCKED would be true as well;
+    // SUBSCRIPTION_REQUIRED is the rule that outlives beta, so it is
+    // the one reported.
     it('still refuses a subscriber-only species under BETA_MODE', async () => {
       process.env.BETA_MODE = 'true';
       try {
@@ -350,6 +389,56 @@ describe('store routes', () => {
       } finally {
         delete process.env.BETA_MODE;
       }
+    });
+
+    // The other half of the beta shelf. The frontend disables the button
+    // and labels it, which is a product decision; this is what makes it
+    // one -- a redeemed egg ends at LV5 in a real donation to its
+    // category, and the categories beta leaves closed are the ones whose
+    // organisation list is not ready, so points plus a crafted POST must
+    // not reach them.
+    it('refuses an egg beta does not sell, and spends nothing', async () => {
+      process.env.BETA_MODE = 'true';
+      try {
+        const userId = await seedUser(100);
+        const speciesId = await seedSpecies({ code: 'not-on-sale-in-beta', cost: 10 });
+
+        const res = await postRedeem({ speciesId });
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as ErrorBody).code).toBe('BETA_LOCKED');
+
+        const db = getDb();
+        const [user] = await db.select().from(userTable).where(eq(userTable.id, userId));
+        expect(user.totalPoints).toBe(100);
+        expect(await db.select().from(userGuardianTable)).toHaveLength(0);
+      } finally {
+        delete process.env.BETA_MODE;
+      }
+    });
+
+    it('redeems an egg beta does sell', async () => {
+      process.env.BETA_MODE = 'true';
+      try {
+        await seedUser(100);
+        const [onSale] = BETA_SALE_SPECIES_CODES;
+        const speciesId = await seedSpecies({ code: onSale, cost: 10 });
+
+        const res = await postRedeem({ speciesId });
+        expect(res.status).toBe(200);
+        expect(((await res.json()) as PostRedeemResponse).totalPoints).toBe(90);
+      } finally {
+        delete process.env.BETA_MODE;
+      }
+    });
+
+    // Beta is the only thing that list gates. Off, it must gate nothing:
+    // a code nobody thought to add to it is on sale like any other.
+    it('redeems an egg outside the beta list once beta is off', async () => {
+      await seedUser(100);
+      const speciesId = await seedSpecies({ code: 'not-on-sale-in-beta', cost: 10 });
+
+      const res = await postRedeem({ speciesId });
+      expect(res.status).toBe(200);
     });
 
     it('reports ALREADY_OWNED rather than SUBSCRIPTION_REQUIRED when a lapsed subscriber owns a subscriber-only egg', async () => {
@@ -399,6 +488,7 @@ describe('store routes', () => {
     expect(shelfParsed.error?.issues ?? []).toEqual([]);
     expect(Object.keys(shelf as object).sort()).toEqual(['data', 'totalPoints']);
     expect(Object.keys((shelf as { data: object[] }).data[0]).sort()).toEqual([
+      'betaLocked',
       'category',
       'code',
       'cost',

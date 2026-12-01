@@ -32,3 +32,42 @@
  *     nothing reaches it; the gate on charging a card stays ECPAY_MODE.
  */
 export const isBetaMode = (): boolean => process.env.BETA_MODE === 'true';
+
+/**
+ * The eggs beta actually sells, by `guardian.code`.
+ *
+ * Beta shows the whole shelf and sells a few of it: every other egg is
+ * rendered with its button disabled rather than hidden, because an egg
+ * missing from the store reads as a bug while a locked one reads as a
+ * roadmap. `isBetaLocked` below is what both halves ask.
+ *
+ * **Each code listed needs an active charity organisation under its
+ * category**, or its owner reaches LV5 and finds "這個類別目前沒有可指定
+ * 的組織" with no way to pick another -- only the VIP egg may change
+ * category. That is the one check this list cannot make for itself;
+ * confirm it against /admin's organisation page per category before
+ * adding a code.
+ *
+ * Keyed by `code`, which `store.ts`'s paywall deliberately stopped being
+ * on 2026-11-21 -- and for the opposite reason, which is the point. That
+ * comparison gave something away when a code was renamed; this one takes
+ * something away: a code not in this list is locked, so a rename, a typo
+ * or a brand-new egg all fail closed. It is also meant to be deleted
+ * with beta rather than leave a column behind.
+ *
+ * `readonly string[]` and not a tuple of literals: this is matched
+ * against whatever `code` the database holds, not against a union the
+ * frontend shares.
+ */
+export const BETA_SALE_SPECIES_CODES: readonly string[] = ['cat', 'bird', 'deer'];
+
+/**
+ * Whether this species is on the shelf but not for sale.
+ *
+ * Always false outside beta, so no caller needs its own `isBetaMode()`
+ * beside this one -- GET /store/species reports it per row and POST
+ * /store/redeem refuses on it, which is what keeps the card and the
+ * server from disagreeing.
+ */
+export const isBetaLocked = (code: string): boolean =>
+  isBetaMode() && !BETA_SALE_SPECIES_CODES.includes(code);

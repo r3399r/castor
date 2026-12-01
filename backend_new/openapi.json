@@ -1987,6 +1987,10 @@
             ],
             "description": "The donation category this species supports, or null for one tied to none -- the VIP egg, whose owner picks at LV5. The only name of a cause this response carries; a `theme` column held a copy of it until 2026-11-21, and null is what the shelf renders as \"any category\""
           },
+          "betaLocked": {
+            "type": "boolean",
+            "description": "On the shelf but not for sale: beta opens only the few codes in BETA_SALE_SPECIES_CODES, and the rest are shown with the button disabled rather than hidden. Always false outside BETA_MODE; POST /store/redeem answers BETA_LOCKED for one that is true"
+          },
           "owned": {
             "type": "boolean"
           },
@@ -2005,6 +2009,7 @@
           "cost",
           "requiresSubscription",
           "category",
+          "betaLocked",
           "owned",
           "level"
         ]
@@ -7227,7 +7232,7 @@
             }
           },
           "400": {
-            "description": "Already owned (ALREADY_OWNED), subscriber-only without paid access (SUBSCRIPTION_REQUIRED), or not enough points (INSUFFICIENT_POINTS) -- the code in the body says which"
+            "description": "Already owned (ALREADY_OWNED), subscriber-only without paid access (SUBSCRIPTION_REQUIRED), not on sale during beta (BETA_LOCKED), or not enough points (INSUFFICIENT_POINTS) -- the code in the body says which"
           },
           "401": {
             "description": "No valid identity"

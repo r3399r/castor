@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { isBetaMode } from 'src/lib/beta';
+import { BETA_SALE_SPECIES_CODES, isBetaLocked, isBetaMode } from 'src/lib/beta';
 
 /**
  * The flag's failure direction is what matters here, not the happy path:
@@ -28,5 +28,56 @@ describe('isBetaMode', () => {
   it.each(['false', 'False', 'TRUE', '1', 'yes', ''])('is off for %o', (value) => {
     process.env.BETA_MODE = value;
     expect(isBetaMode()).toBe(false);
+  });
+});
+
+/**
+ * The shelf shows every egg under beta and sells a few; this is the
+ * "few". Its failure direction is the opposite of isBetaMode's and just
+ * as deliberate: an unknown code -- renamed, mistyped, or a species
+ * added after this list was written -- is locked, so the mistake costs a
+ * sale rather than opening a category whose organisation list is not
+ * ready.
+ */
+describe('isBetaLocked', () => {
+  const original = process.env.BETA_MODE;
+
+  afterEach(() => {
+    if (original === undefined) delete process.env.BETA_MODE;
+    else process.env.BETA_MODE = original;
+  });
+
+  it('locks nothing at all outside beta', () => {
+    delete process.env.BETA_MODE;
+    expect(isBetaLocked('fennec')).toBe(false);
+    expect(isBetaLocked('nonesuch')).toBe(false);
+    for (const code of BETA_SALE_SPECIES_CODES) expect(isBetaLocked(code)).toBe(false);
+  });
+
+  it('leaves the eggs beta sells unlocked', () => {
+    process.env.BETA_MODE = 'true';
+    for (const code of BETA_SALE_SPECIES_CODES) expect(isBetaLocked(code)).toBe(false);
+  });
+
+  // The seeded eight, minus whatever beta currently sells, so changing
+  // the list changes which codes this expects rather than failing.
+  it('locks every other seeded egg under beta, including the subscriber-only one', () => {
+    process.env.BETA_MODE = 'true';
+    const seeded = ['cat', 'otter', 'dog', 'rabbit', 'penguin', 'bird', 'deer', 'fennec'];
+    const closed = seeded.filter((code) => !BETA_SALE_SPECIES_CODES.includes(code));
+    expect(closed).toContain('fennec');
+    for (const code of closed) expect(isBetaLocked(code)).toBe(true);
+  });
+
+  it('locks a code it has never heard of under beta', () => {
+    process.env.BETA_MODE = 'true';
+    expect(isBetaLocked('')).toBe(true);
+    expect(isBetaLocked('Cat')).toBe(true);
+    expect(isBetaLocked('a-species-added-next-week')).toBe(true);
+  });
+
+  it('sells at least one egg, and not the subscriber-only one', () => {
+    expect(BETA_SALE_SPECIES_CODES.length).toBeGreaterThan(0);
+    expect(BETA_SALE_SPECIES_CODES).not.toContain('fennec');
   });
 });
