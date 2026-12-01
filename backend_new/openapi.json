@@ -1624,6 +1624,171 @@
           "updatedAt"
         ]
       },
+      "QuestionReport": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "questionId": {
+            "type": "integer",
+            "description": "The sub-question reported, not the 題組 parent -- as sent"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ANSWER",
+              "CONTENT",
+              "EXPLANATION",
+              "DISPLAY",
+              "OTHER"
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "description": "Always `open` here -- this response is the report that was just filed"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "ISO 8601"
+          }
+        },
+        "required": [
+          "id",
+          "questionId",
+          "kind",
+          "detail",
+          "status",
+          "createdAt"
+        ]
+      },
+      "QuestionReportReviewEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ANSWER",
+              "CONTENT",
+              "EXPLANATION",
+              "DISPLAY",
+              "OTHER"
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "resolved",
+              "rejected"
+            ]
+          },
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 8601"
+          },
+          "handledAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 8601. Null while open -- set when the status last left `open`"
+          },
+          "reporter": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "email": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "email",
+              "name"
+            ],
+            "description": "Who filed it. Named rather than anonymised because a reviewer needs to recognise a user filing nonsense, and because a report worth replying to has somebody to reply to"
+          },
+          "subject": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "question": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QuestionDetail"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The reported sub-question with its answer and options -- the reviewer is checking exactly that. Null when the question has since been deleted, which leaves the report readable rather than hiding it"
+          },
+          "parentQuestion": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QuestionDetail"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The 題組 passage, when the report is against one of its sub-questions"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "detail",
+          "status",
+          "createdAt",
+          "handledAt",
+          "reporter",
+          "subject",
+          "question",
+          "parentQuestion"
+        ]
+      },
       "ReplyGroup": {
         "type": "object",
         "properties": {
@@ -6804,6 +6969,160 @@
           },
           "404": {
             "description": "No such question"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/question-report": {
+      "post": {
+        "operationId": "postApiQuestionReport",
+        "summary": "Report a problem with one question",
+        "description": "Behind requireUser. Filed from the 作答記錄 page, so the caller is reporting a question they have an attempt on -- though that is not enforced: a question is either defective or it is not, and requiring an attempt would only mean the report arrives later. `parentId` and `subjectId` come from the question row, not from the caller. At most one **open** report per user per question (ALREADY_REPORTED) and at most 20 open reports per user (TOO_MANY_OPEN_REPORTS); closing one frees the allowance.",
+        "tags": [
+          "question-report"
+        ],
+        "responses": {
+          "201": {
+            "description": "The report as filed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, `detail` missing for kind OTHER, or an open report already exists for this question (ALREADY_REPORTED)"
+          },
+          "401": {
+            "description": "No valid identity"
+          },
+          "404": {
+            "description": "No such question"
+          },
+          "429": {
+            "description": "TOO_MANY_OPEN_REPORTS -- too many of this user's reports are still open"
+          }
+        }
+      }
+    },
+    "/api/question-report/review": {
+      "get": {
+        "operationId": "getApiQuestionReportReview",
+        "summary": "The review queue",
+        "description": "Behind requireAdmin. Defaults to the open reports, oldest first -- a queue, so the one waiting longest is at the top. `status=all` lists every report, newest first, which is the shape for reading back what has been handled. Each row carries the reported sub-question (with its answer) and the 題組 passage it belongs to, so a reviewer can judge without opening /admin/question.",
+        "tags": [
+          "question-report"
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of reports",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/QuestionReportReviewEntry"
+                      }
+                    },
+                    "paginate": {
+                      "$ref": "#/components/schemas/Pagination"
+                    },
+                    "openTotal": {
+                      "type": "integer",
+                      "description": "How many reports are open in total, whatever this page is filtered to -- so the queue size stays visible while reading the resolved ones"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "paginate",
+                    "openTotal"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "limit beyond the cap, or an unknown status"
+          },
+          "401": {
+            "description": "No valid identity"
+          },
+          "403": {
+            "description": "Signed in, but not on the admin allowlist"
+          }
+        }
+      }
+    },
+    "/api/question-report/review/{id}/status": {
+      "put": {
+        "operationId": "putApiQuestionReportReviewByIdStatus",
+        "summary": "Set one report's status",
+        "description": "Behind requireAdmin. `resolved` means the question was fixed or confirmed correct, `rejected` means it is not a defect, and `open` puts a mistakenly-closed report back in the queue. `handledAt` is set when the status leaves `open` and cleared when it returns -- there is no separate audit trail, so this is deliberately the only field that moves. Reopening can fail (400) when the same user already has a newer open report on that question: the database holds one open report per user per question.",
+        "tags": [
+          "question-report"
+        ],
+        "responses": {
+          "200": {
+            "description": "The report as saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "open",
+                        "resolved",
+                        "rejected"
+                      ]
+                    },
+                    "handledAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "ISO 8601, null when the status is back to `open`"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "handledAt"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown status, or reopening would duplicate an open report"
+          },
+          "401": {
+            "description": "No valid identity"
+          },
+          "403": {
+            "description": "Signed in, but not on the admin allowlist"
+          },
+          "404": {
+            "description": "No such report"
           }
         },
         "parameters": [

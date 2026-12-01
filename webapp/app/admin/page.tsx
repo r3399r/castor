@@ -15,6 +15,7 @@ const ADMIN_FUNCTIONS = [
   { label: '精靈圖鑑', description: '檢視所有精靈種類與各等級圖卡（唯讀）', href: '/admin/species' },
   { label: '公益組織管理', description: '新增、編輯、停用 LV5 捐款可選的公益組織', href: '/admin/charity-organization' },
   { label: '撥款管理', description: '建立撥款批次、上傳匯款證明、公開捐款紀錄', href: '/admin/donation-batch' },
+  { label: '問題回報', description: '審閱使用者回報的題目問題，標記處理狀態', href: '/admin/question-report' },
   { label: '使用者管理', description: '檢視使用者列表', href: '/admin/user' },
 ]
 

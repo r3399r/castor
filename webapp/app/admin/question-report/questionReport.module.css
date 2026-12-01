@@ -1,0 +1,144 @@
+/* The review queue. One card per report, because each one is a question
+   to read rather than a row to scan -- a table would have to truncate the
+   stem, which is the thing being judged. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.filter {
+  padding: 7px 16px;
+  border: 1px solid var(--color-spirit-line);
+  border-radius: 999px;
+  background: var(--color-spirit-paper);
+  color: var(--color-spirit-muted);
+  font-size: var(--text-spirit-small);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filter[aria-selected='true'] {
+  border-color: var(--color-spirit-canopy);
+  background: var(--color-spirit-canopy);
+  color: var(--color-spirit-on-dark);
+}
+
+.list {
+  display: grid;
+  gap: 16px;
+}
+
+.card {
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--color-spirit-line);
+  border-radius: var(--radius-spirit-surface);
+  background: var(--color-spirit-paper);
+}
+
+.cardHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.cardHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.cardHeading strong {
+  color: var(--color-spirit-ink);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.meta {
+  color: var(--color-spirit-muted);
+  font-size: 0.8125rem;
+}
+
+.reporter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.reporter dt {
+  color: var(--color-spirit-muted);
+  font-size: 0.8125rem;
+}
+
+.reporter dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.9375rem;
+}
+
+/* What the reporter wrote, set apart from the question itself -- the two
+   are easy to confuse once both are prose on the same card. */
+.detail {
+  padding: 12px 16px;
+  border-left: 3px solid var(--color-spirit-gold);
+  border-radius: 0 var(--radius-spirit-control) var(--radius-spirit-control) 0;
+  background: var(--color-spirit-gold-soft);
+  color: var(--color-spirit-gold-ink);
+  font-size: 0.9375rem;
+  line-height: var(--leading-relaxed);
+  white-space: pre-wrap;
+}
+
+.question {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--color-spirit-line);
+  border-radius: var(--radius-spirit-control);
+  background: var(--color-spirit-cream);
+}
+
+.passage {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px dashed var(--color-spirit-line);
+}
+
+.answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
+  font-size: 0.9375rem;
+}
+
+.answer strong {
+  color: var(--color-spirit-leaf);
+  font-weight: 700;
+}
+
+.noContent {
+  color: var(--color-spirit-disabled);
+  font-size: 0.875rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 639px) {
+  .card { padding: 16px; }
+  .actions > * { flex: 1 1 auto; }
+}

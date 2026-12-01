@@ -772,3 +772,34 @@ export const donationTable = mysqlTable('donation', {
   createdAt: datetime('created_at', { mode: 'date', fsp: 3 }),
   updatedAt: datetime('updated_at', { mode: 'date', fsp: 3 }),
 });
+
+// A user's report that a question is wrong. questionId is the
+// sub-question for a 題組, not the parent, because that is where the
+// answer key and the explanation being disputed live; parentId and
+// subjectId are derived from the question row by the route, never sent
+// by the client. openUserQuestion is a generated column -- `user_id-
+// question_id` while status is 'open', NULL otherwise -- so a plain
+// UNIQUE index enforces "at most one open report per user per question"
+// against a double-tapped submit, the same trick as
+// userSubscription.activeUserId. Being database-generated, it is never
+// written here. See db/table/question_report.sql for the kinds and the
+// statuses.
+export const questionReportTable = mysqlTable('question_report', {
+  id: int('id', { unsigned: true }).autoincrement().primaryKey(),
+  userId: int('user_id', { unsigned: true })
+    .notNull()
+    .references(() => userTable.id),
+  questionId: int('question_id', { unsigned: true })
+    .notNull()
+    .references(() => questionTable.id),
+  parentId: int('parent_id', { unsigned: true }).references(() => questionTable.id),
+  subjectId: int('subject_id', { unsigned: true })
+    .notNull()
+    .references(() => subjectTable.id),
+  kind: varchar('kind', { length: 32 }).notNull(),
+  detail: text('detail'),
+  status: varchar('status', { length: 16 }).notNull().default('open'),
+  handledAt: datetime('handled_at', { mode: 'date', fsp: 3 }),
+  createdAt: datetime('created_at', { mode: 'date', fsp: 3 }),
+  updatedAt: datetime('updated_at', { mode: 'date', fsp: 3 }),
+});

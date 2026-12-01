@@ -151,6 +151,16 @@ export type PostQuestionResponse = Created<'postApiQuestion'>
 /** 200, not 201 -- the figure is stored but no row is written. */
 export type PostQuestionFigureResponse = Ok<'postApiQuestionImageFigure'>
 
+export type PostQuestionReportResponse = Created<'postApiQuestionReport'>
+/** The kinds the server accepts, so the dialog's options cannot drift from them. */
+export type QuestionReportKind = components['schemas']['QuestionReport']['kind']
+/** The admin review queue. */
+export type GetQuestionReportReviewResponse = Ok<'getApiQuestionReportReview'>
+export type QuestionReportReviewEntry = components['schemas']['QuestionReportReviewEntry']
+/** The three states the review page may write, straight off the response. */
+export type QuestionReportStatus = QuestionReportReviewEntry['status']
+export type PutQuestionReportStatusResponse = Ok<'putApiQuestionReportReviewByIdStatus'>
+
 export type GetReplyResponse = Ok<'getApiReply'>
 export type PostReplyResponse = Ok<'postApiReply'>
 

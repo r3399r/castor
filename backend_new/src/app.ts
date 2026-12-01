@@ -21,6 +21,7 @@ import { guardian } from 'src/routes/guardian';
 import { info } from 'src/routes/info';
 import { payment } from 'src/routes/payment';
 import { question } from 'src/routes/question';
+import { questionReport, questionReportReview } from 'src/routes/questionReport';
 import { reply } from 'src/routes/reply';
 import { species } from 'src/routes/species';
 import { store } from 'src/routes/store';
@@ -124,6 +125,26 @@ export const app = new Hono()
   // instruction and the subject's entire concept list.
   .use('/api/question/image/prompt', requireAdmin)
   .route('/api/question', question)
+  // A signed-in user reporting that a question is wrong. Its own group
+  // rather than a route under /api/question, because that group is
+  // behind adminAuth -- which gates exactly the mutating methods, so a
+  // POST filed there would demand an admin token. The prefix is
+  // deliberately `question-report` and not `question/report`: Hono's
+  // `/api/question/*` matches the latter, and inheriting that chain is
+  // the failure this separation avoids. The regression suite posts as an
+  // ordinary user, so a prefix that starts matching again fails there.
+  .use('/api/question-report/*', transaction)
+  // requireUser on the exact path, not the wildcard: the review queue
+  // below is admin-gated and must not also demand a `user` row, since
+  // ADMIN_EMAILS is a token allowlist and an admin who never signed into
+  // the app itself has none. Both halves are pinned by regression tests
+  // -- one posts as a user with no admin token, the other reviews as an
+  // admin with no user row -- so a widened prefix fails there rather
+  // than in production.
+  .use('/api/question-report', requireUser)
+  .use('/api/question-report/review/*', requireAdmin)
+  .route('/api/question-report', questionReport)
+  .route('/api/question-report/review', questionReportReview)
   .use('/api/reply/*', transaction)
   .use('/api/reply/*', requireUser)
   .route('/api/reply', reply)

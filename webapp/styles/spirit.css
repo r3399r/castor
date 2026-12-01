@@ -948,7 +948,13 @@
   cursor: not-allowed;
 }
 
-.discussion-link {
+/* The two controls that sit at the foot of a question card: the link out
+   to its discussion thread, and 問題回報. One appearance for both -- they
+   are adjacent, so a second definition would read as a mistake the first
+   time the two drifted. Layout stays per-class below, because the link is
+   also used on its own on /adaptive. */
+.discussion-link,
+.question-report-button {
   display: inline-flex;
   min-height: var(--control-height-md);
   align-items: center;
@@ -965,13 +971,17 @@
   touch-action: manipulation;
   transition: background-color var(--motion-duration-fast) var(--motion-ease-standard), border-color var(--motion-duration-fast) var(--motion-ease-standard), color var(--motion-duration-fast) var(--motion-ease-standard);
 }
-.discussion-link:hover:not([aria-disabled='true']) {
+.discussion-link:hover:not([aria-disabled='true']),
+.question-report-button:hover:not([aria-disabled='true']) {
   border-color: var(--color-spirit-ink);
   background: #f0ece4;
   color: var(--color-spirit-ink);
 }
-.discussion-link:active:not([aria-disabled='true']) { background: #e6e0d6; }
-.discussion-link[aria-disabled='true'] { cursor: not-allowed; opacity: 0.4; }
+.discussion-link:active:not([aria-disabled='true']),
+.question-report-button:active:not([aria-disabled='true']) { background: #e6e0d6; }
+.discussion-link[aria-disabled='true'],
+.question-report-button[aria-disabled='true'] { cursor: not-allowed; opacity: 0.4; }
+.question-report-button { cursor: pointer; }
 
 @media (width < 40rem) {
   .discussion-link {
@@ -985,11 +995,125 @@
 }
 
 @media (hover: none), (pointer: coarse) {
-  .discussion-link:hover:not([aria-disabled='true']) {
+  .discussion-link:hover:not([aria-disabled='true']),
+  .question-report-button:hover:not([aria-disabled='true']) {
     border-color: #b9b2a6;
     background: var(--color-spirit-paper);
     color: #625d54;
   }
+}
+
+/* The row the two controls share at the foot of a question card. On a
+   phone they stack full-width, which is what .discussion-link already did
+   by itself. */
+.question-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (width < 40rem) {
+  .question-actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .question-report-button { width: 100%; margin-top: 12px; }
+}
+
+@media (width >= 40rem) {
+  .question-actions { margin-left: auto; }
+  /* The link's own `margin-left: auto` would push it away from the report
+     button inside this row; the row is what sits right, not the link. */
+  .question-actions .discussion-link { margin-left: 0; }
+}
+
+/* The report dialog: a radio per reason, each with its own one-line
+   explanation, because "答案有誤" and "解析有誤" are the two a reporter
+   mixes up most. */
+.question-report-kinds {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.question-report-kinds legend {
+  margin-bottom: 8px;
+  color: var(--color-spirit-canopy);
+  font-size: var(--text-spirit-small);
+  font-weight: 700;
+}
+
+.question-report-kinds label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-spirit-line);
+  border-radius: var(--radius-spirit-control);
+  background: var(--color-spirit-paper);
+  cursor: pointer;
+}
+
+.question-report-kinds label:has(input:checked) {
+  border-color: var(--color-spirit-leaf);
+  box-shadow: 0 0 0 1px var(--color-spirit-leaf);
+}
+
+.question-report-kinds label:has(input:focus-visible) {
+  outline: var(--spirit-focus-outline);
+  outline-offset: 2px;
+}
+
+.question-report-kinds input { margin-top: 3px; flex: none; }
+.question-report-kinds span { display: grid; gap: 2px; min-width: 0; }
+.question-report-kinds strong { font-size: var(--text-spirit-small); font-weight: 700; }
+.question-report-kinds small { color: var(--color-spirit-muted); font-size: 0.8125rem; line-height: var(--leading-snug); }
+
+.question-report-detail {
+  display: grid;
+  gap: 6px;
+  margin-top: 16px;
+}
+
+.question-report-detail > span {
+  color: var(--color-spirit-canopy);
+  font-size: var(--text-spirit-small);
+  font-weight: 700;
+}
+
+.question-report-detail textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--color-spirit-line);
+  border-radius: var(--radius-spirit-control);
+  background: var(--color-spirit-paper);
+  color: var(--color-spirit-ink);
+  font: inherit;
+  line-height: var(--leading-normal);
+  resize: vertical;
+}
+
+.question-report-detail textarea:focus-visible {
+  outline: var(--spirit-focus-outline);
+  outline-offset: 1px;
+}
+
+.question-report-detail small {
+  justify-self: end;
+  color: var(--color-spirit-muted-soft);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.question-report-error {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-spirit-control);
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+  font-size: var(--text-spirit-small);
 }
 
 @media (hover: none), (pointer: coarse) {

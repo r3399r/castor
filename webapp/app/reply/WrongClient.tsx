@@ -8,6 +8,7 @@ import { scoreOutcome } from '@/lib/scoreOutcome'
 import Chip, { tagColors } from '@/components/Chip'
 import DifficultyStars from '@/components/DifficultyStars'
 import DiscussionLink from '@/components/DiscussionLink'
+import QuestionReportButton from '@/components/QuestionReportButton'
 import MathJaxArea from '@/components/MathJaxArea'
 import Pagination from '@/components/Pagination'
 import { Button, ButtonLink, EmptyState, ErrorState, LoadingState } from '@/components/ui'
@@ -301,21 +302,30 @@ function WrongEntry({
         </div>
       )}
 
-      <div className={`mt-3 flex items-center ${showNote ? 'justify-between' : 'justify-end'}`}>
-        {showNote && (
-          // Disabled rather than absent next to a disabled textarea: a
-          // box with no button under it looks broken, where a
-          // greyed-out pair reads as one locked control. `!entitled` is
-          // stated rather than left to noteChanged, which happens to be
-          // false too when nothing can be typed.
-          <Button
-            onClick={handleSave}
-            disabled={!entitled || saving || !noteChanged}
-            loading={saving}
-          >
-            {saving ? '儲存中…' : '儲存筆記'}
-          </Button>
-        )}
+      {/* Always justify-between now: 問題回報 is on the left whether or
+          not the note box is shown, so the removal button keeps its place
+          at the right instead of sliding under the note. */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {showNote && (
+            // Disabled rather than absent next to a disabled textarea: a
+            // box with no button under it looks broken, where a
+            // greyed-out pair reads as one locked control. `!entitled` is
+            // stated rather than left to noteChanged, which happens to be
+            // false too when nothing can be typed.
+            <Button
+              onClick={handleSave}
+              disabled={!entitled || saving || !noteChanged}
+              loading={saving}
+            >
+              {saving ? '儲存中…' : '儲存筆記'}
+            </Button>
+          )}
+          {/* Per sub-question, like the note above it: this is the entry's
+              own question, not the 題組 parent. Never gated -- reporting a
+              defect is doing us a favour. */}
+          <QuestionReportButton questionId={question.id} />
+        </div>
         {/* Not gated: removing the row is giving up data, never a paid
             action, and it is the only way a lapsed subscriber can get
             rid of a note they no longer want. */}

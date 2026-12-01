@@ -60,6 +60,7 @@ services:
       - ../db/table/donation_batch.sql:/docker-entrypoint-initdb.d/31_donation_batch.sql:ro
       - ../db/table/donation_batch_evidence.sql:/docker-entrypoint-initdb.d/32_donation_batch_evidence.sql:ro
       - ../db/table/donation.sql:/docker-entrypoint-initdb.d/33_donation.sql:ro
+      - ../db/table/question_report.sql:/docker-entrypoint-initdb.d/34_question_report.sql:ro
       # Seed data, numbered 9x so it lands after every table above --
       # docker-entrypoint-initdb.d runs files in name order, and these
       # insert into tables created there. Without the guardians, /box shows

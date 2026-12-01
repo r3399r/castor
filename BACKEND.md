@@ -13,7 +13,7 @@
 ## 30 秒版
 
 - Hono 4 + Drizzle ORM + mysql2 + MySQL 8，打包成 AWS Lambda（arm64、nodejs24.x）。
-- 一個 `app`（`src/app.ts`）掛 25 個 route group，每組前面接自己的 middleware chain。
+- 一個 `app`（`src/app.ts`）掛 27 個 route group，每組前面接自己的 middleware chain。
 - 四個 Lambda 入口：`api` / `facebook` / `housekeep` / `questionStat`，各自 esbuild 成一包。
 - 回應的形狀寫在 route 檔裡的 zod schema；`openapi.json` 從 schema 生出來，
   webapp 的型別再從 `openapi.json` 生出來。這條鏈單向，中間沒有手寫型別。
@@ -52,6 +52,8 @@ API Gateway (REST, ANY /{proxy+})
 | `/api/webhook` | `transaction` | ECPay 伺服器。全 app 唯一沒有任何認證 middleware 的一組，真偽靠 route 內的 `CheckMacValue` |
 | `/api/analysis` | `transaction` → `requireUser` → `requireSubscription` | 訂閱者 |
 | `/api/question` | `adminAuth` → `transaction`，另加 `requireUser` 於 `/adaptive`、`requireAdmin` 於 `/image/prompt` | GET 公開（含答案，已定案），寫入限 admin |
+| `/api/question-report` | `transaction`，`requireUser` 只掛在**完整路徑**上 | 登入者（只有 `POST /`）。**刻意不是 `/api/question/report`** —— 那會被 `/api/question/*` 的 `adminAuth` 接到，而 `adminAuth` 守的正好是會改東西的 method，所以那支 POST 會變成要 admin token 才打得動。`requireUser` 不掛 `/*` 的理由見下一列 |
+| `/api/question-report/review` | `transaction` → `requireAdmin` | admin。`requireAdmin` 而不是 `adminAuth`：列表會說出哪個使用者回報了什麼。**刻意不接 `requireUser`** —— `ADMIN_EMAILS` 是 token allowlist，沒有 `user` 那一列，所以沒登入過 app 本體的 admin 會被它擋掉；regression 裡有一個 case 以「沒有 user row 的 admin」審閱來釘住這件事 |
 | `/api/reply` `/api/wrong-question` `/api/wallet` `/api/store` `/api/guardian` `/api/donation` | `transaction` → `requireUser` | 登入者 |
 | `/api/species` | `transaction` → `requireAdmin` | admin。GET-only 的組要用 `requireAdmin`，`adminAuth` 在這裡等於沒守 |
 | `/api/donation-batch` | `transaction` → `requireAdmin` | admin。`GET /unpaid` 會說出哪個使用者被欠多少，公開版是 `/api/info/donation` |
@@ -213,7 +215,7 @@ src/routes/*.ts 的 zod schema + describeRoute
 - **沒有 `describeRoute` 的 route 在文件裡完全不存在**（不是列出來但沒 schema）。
   所以 `npm run openapi` 印出的 path 數是遷移進度，不是這個 API 的大小。
 - 2026-11-19 的狀態：73 paths / 114 operations / 42 個具名 schema / 242 KB。
-  25 個 route group 裡 24 個有描述，只剩 `webhook` 沒有 —— 它回 ECPay 純文字
+  27 個 route group 裡 26 個有描述，只剩 `webhook` 沒有 —— 它回 ECPay 純文字
   `1|OK`，不是給 client 的 API，描述它只會把 callback 面放進文件。
 - **`tools/openapi.ts` 第一行的 `import 'zod-openapi/extend'` 是為了副作用**：少了它
   每個 `.describe()` 都會被靜靜丟掉，文件照樣生成，只是整份沒有欄位說明。

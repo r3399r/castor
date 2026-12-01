@@ -30,7 +30,7 @@ const sections: readonly LegalSection[] = [
     body: (
       <>
         <p>
-          帳號、訂閱與付款、題目錯誤、功能異常、個人資料請求與合作提案，
+          帳號、訂閱與付款、功能異常、個人資料請求與合作提案，
           都從這張表單進來。送出後我們會在 {SUPPORT_REPLY_WINDOW}內回覆到你填表時
           登入的 Google 帳號；遇到連續假日可能稍慢一些。
         </p>

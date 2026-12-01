@@ -10,6 +10,7 @@ import { groupLevelConcepts } from '@/lib/questionConcept'
 import Chip, { tagColors } from '@/components/Chip'
 import DifficultyStars from '@/components/DifficultyStars'
 import DiscussionLink from '@/components/DiscussionLink'
+import QuestionReportButton from '@/components/QuestionReportButton'
 import MathJaxArea from '@/components/MathJaxArea'
 import Pagination from '@/components/Pagination'
 import { ButtonLink, EmptyState, ErrorState, LoadingState } from '@/components/ui'
@@ -195,9 +196,16 @@ function ReplyRow({ item }: { item: ReplyGroup }) {
                       </div>
                     </div>
 
-                    {!isGroup && (
-                      <DiscussionLink fbPostId={fbPostId} />
-                    )}
+                    {/* 問題回報 is per sub-question, where the answer key
+                        and the explanation being disputed actually live --
+                        so a 題組 gets one per child rather than one for
+                        the passage. The discussion link is the opposite:
+                        one thread per post, so for a group it sits once
+                        at the foot of the card below. */}
+                    <div className="question-actions">
+                      <QuestionReportButton questionId={child.questionId} />
+                      {!isGroup && <DiscussionLink fbPostId={fbPostId} />}
+                    </div>
                   </div>
                 </div>
               </div>
