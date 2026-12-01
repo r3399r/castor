@@ -81,6 +81,33 @@ jobs:
             exit 1
           fi
 
+      # One version number for the release, in the root package.json.
+      #
+      # It is not decoration: webapp/lib/api.ts sends it as `x-api-version`
+      # and requestLogger.ts writes it into every log line, so it is how a
+      # report from a user gets tied to a build. deploy.sh ships the webapp
+      # and the backend in one run, so one number names both -- which is
+      # exactly what two numbers could not do. They were 1.0.0 and 0.1.0,
+      # and the backend's was read by nothing at all.
+      #
+      # A `version` in either workspace is what brings the second number
+      # back, so this fails on the field rather than on the two values
+      # disagreeing: by the time they disagree, the log has already been
+      # wrong for a release. Bumping is `npm version <v> --no-git-tag-version`
+      # at the root, which rewrites package-lock.json too -- the lock mirrors
+      # workspace versions, so a bump that skips it fails `npm ci` above.
+      - name: Check the version lives only in the root package.json
+        run: |
+          if matches=$(grep -nE '^[[:space:]]*"version":' webapp/package.json backend_new/package.json); then
+            echo "::error::A workspace declares its own version. The release has one number, in the root package.json:"
+            echo "$matches"
+            exit 1
+          fi
+          if ! grep -qE '^[[:space:]]*"version":' package.json; then
+            echo "::error file=package.json::No version field. The root package.json holds the one version number for the release."
+            exit 1
+          fi
+
       # The growth-bonus arithmetic the box screen states before an investment.
       # It is written twice on purpose -- the server grants, the client states
       # -- so what these pin is the rounding.

@@ -1,5 +1,13 @@
 import { auth } from '@/lib/firebase'
-import { version } from '../package.json'
+// The monorepo root's package.json -- the one version number for the
+// whole release, since deploy.sh ships this webapp and the backend
+// together. Neither workspace carries a `version` of its own any
+// more (two numbers meant the one in the log named only half of what
+// was deployed), and checks.yml fails if one comes back.
+//
+// A default import and not `{ version }`: webpack warns that the
+// named export of a JSON module is going away.
+import pkg from '../../package.json'
 
 const LIMIT = 20
 
@@ -76,7 +84,7 @@ async function request<T>(url: string, init: RequestInit, token?: string): Promi
     'Content-Type': 'application/json',
     Accept: 'application/json',
     Authorization: token ?? getStoredToken(),
-    'x-api-version': version,
+    'x-api-version': pkg.version,
   }
   const res = await fetch(url, { ...init, headers })
   if (res.status === 401 && !token) {

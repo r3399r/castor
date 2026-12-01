@@ -1,6 +1,5 @@
 {
   "name": "castor-backend-new",
-  "version": "0.1.0",
   "private": true,
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tools.json --noEmit",

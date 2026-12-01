@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { version } from '../package.json'
+import pkg from '../../package.json'
 
 /**
  * The single client every screen goes through, so the things pinned here
@@ -137,7 +137,7 @@ describe('the headers it sends', () => {
   it('states the webapp version the backend is being called by', async () => {
     fetchMock.mockResolvedValue(ok())
     await apiFetch('info/growth')
-    expect(headersOf(0)['x-api-version']).toBe(version)
+    expect(headersOf(0)['x-api-version']).toBe(pkg.version)
     expect(headersOf(0)['Content-Type']).toBe('application/json')
   })
 })
