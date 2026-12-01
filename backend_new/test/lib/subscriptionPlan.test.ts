@@ -27,6 +27,25 @@ describe('the plan catalog', () => {
     }
   });
 
+  /**
+   * The plan on sale asks for every charge its period allows.
+   *
+   * ECPay has no "until cancelled": the agreement ends when ExecTimes
+   * runs out, and it ends badly -- `payment_order` stays `active`, which
+   * blocks resubscribing, and nothing reads `exec_times` back to notice.
+   * `monthly` sat at 99 until 2026-12-01 -- the Y cap, on an M plan --
+   * which gave every subscriber an expiry 8 years and 3 months out.
+   *
+   * Asserted on `monthly` by name rather than over the catalog, because a
+   * plan may exist precisely to exhaust itself quickly: the test-only
+   * daily plan sets ExecTimes to ECPay's minimum of 2, and a rule written
+   * over every recurring plan would fail the moment that one is added.
+   */
+  it('asks for every charge the period allows, on the plan it sells', () => {
+    expect(monthly.periodType).toBe('M');
+    expect(monthly.execTimes).toBe(999);
+  });
+
   it('prices every day pass as a whole number of NTD for a whole number of days', () => {
     const passes = PLANS.filter(isDayPassPlan);
     expect(passes.length).toBeGreaterThan(0);

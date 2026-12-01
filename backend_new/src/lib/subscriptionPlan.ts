@@ -44,11 +44,23 @@ export type RecurringPlan = PlanCommon & {
   frequency: number;
   /**
    * How many charges ECPay will attempt before ending the agreement by
-   * itself. It must be at least 2, and ECPay caps it (999 for D and M,
-   * 99 for Y); these sit well under the cap because a merchant account
-   * may need approval for longer runs. When it does run out the
-   * subscription simply lapses, which the access check already handles
-   * -- the user re-subscribes, and nothing has to sweep anything.
+   * itself -- the opening authorisation included. Their 2868 counts it as
+   * execution 1, so `execTimes: 2` buys one renewal and no more.
+   *
+   * At least 2 (「次數不可小於2次」) and at most what the period allows:
+   * 999 for D and M, 99 for Y. A plan that is actually for sale asks for
+   * its period's maximum, and `monthly` carried 99 until 2026-12-01 --
+   * the Y limit, applied to an M plan -- which put a real expiry 8 years
+   * and 3 months after each subscriber signed up.
+   *
+   * What makes a low number expensive is that running out is not the
+   * graceful lapse this comment used to promise. ECPay stops charging and
+   * says nothing: `payment_order` stays `active` for good, which also
+   * refuses the user a resubscribe (checkout answers
+   * CANCEL_AUTORENEW_FIRST) and, until cancelPeriodOrder learned to read
+   * 「該訂單狀態為停用中」, made the cancel button answer 502
+   * permanently. Nothing reads `payment_order.exec_times` back either, so
+   * nothing notices on its own.
    */
   execTimes: number;
 };
@@ -73,7 +85,12 @@ export const PLANS: readonly Plan[] = [
     amount: 179,
     periodType: 'M',
     frequency: 1,
-    execTimes: 99,
+    // 999, the M maximum: about 83 years, which is the closest ECPay
+    // offers to "until cancelled". Changing this moves nothing for
+    // agreements already open -- exec_times is frozen onto payment_order
+    // at checkout -- so subscribers from before 2026-12-01 still hold a
+    // 99-charge agreement.
+    execTimes: 999,
     itemName: '學益訂閱 月繳方案',
     tradeDesc: '學益 Learn for Good 訂閱',
   },
