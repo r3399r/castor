@@ -379,6 +379,7 @@ describe('user routes', () => {
       expect(parsed.success).toBe(true);
       expect(Object.keys(body as object).sort()).toEqual([
         'avatar',
+        'beta',
         'createdAt',
         'email',
         'firebaseUid',
@@ -592,6 +593,7 @@ describe('user routes', () => {
       expect(parsed.success).toBe(true);
       expect(Object.keys(body as object).sort()).toEqual([
         'avatar',
+        'beta',
         'createdAt',
         'email',
         'firebaseUid',
@@ -800,6 +802,94 @@ describe('user routes', () => {
       expect((await putPoints(userId, { delta: 10 })).status).toBe(403);
 
       expect((await readUser(userId)).totalPoints).toBe(10);
+    });
+  });
+
+  describe('PUT /:id/beta', () => {
+    const putBeta = (id: number | string, body: unknown) =>
+      app.request(`/api/user/${id}/beta`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const readBeta = async (id: number) => {
+      const [row] = await getDb().select().from(userTable).where(eq(userTable.id, id));
+      return row.beta;
+    };
+
+    it('starts a new user off the list', async () => {
+      expect(await readBeta(await seedUser())).toBe(false);
+    });
+
+    it('adds a user to the list and reports the new state', async () => {
+      const userId = await seedUser();
+
+      const res = await putBeta(userId, { beta: true });
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ beta: true });
+      expect(await readBeta(userId)).toBe(true);
+    });
+
+    it('takes a user off the list again', async () => {
+      const userId = await seedUser();
+      await putBeta(userId, { beta: true });
+
+      const res = await putBeta(userId, { beta: false });
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ beta: false });
+      expect(await readBeta(userId)).toBe(false);
+    });
+
+    // The button can be clicked twice without the second click failing
+    // or doing something different, which is the whole reason this is a
+    // plain write rather than a find-then-branch.
+    it('is idempotent in both directions', async () => {
+      const userId = await seedUser();
+
+      expect((await putBeta(userId, { beta: true })).status).toBe(200);
+      expect((await putBeta(userId, { beta: true })).status).toBe(200);
+      expect(await readBeta(userId)).toBe(true);
+
+      expect((await putBeta(userId, { beta: false })).status).toBe(200);
+      expect((await putBeta(userId, { beta: false })).status).toBe(200);
+      expect(await readBeta(userId)).toBe(false);
+    });
+
+    it('404s for an unknown user', async () => {
+      const res = await putBeta(999999, { beta: true });
+      expect(res.status).toBe(404);
+    });
+
+    it('400s on a body without a boolean', async () => {
+      const userId = await seedUser();
+      expect((await putBeta(userId, {})).status).toBe(400);
+      expect((await putBeta(userId, { beta: 'true' })).status).toBe(400);
+      expect(await readBeta(userId)).toBe(false);
+    });
+
+    // The gate would be decorative if a user could invite themselves,
+    // the same reason PUT /:id/subscription is admin-only.
+    it('refuses a non-admin', async () => {
+      const userId = await seedUser();
+      vi.mocked(verifyIdToken).mockResolvedValue('someone-else@example.com');
+
+      const res = await putBeta(userId, { beta: true });
+
+      expect(res.status).toBe(403);
+      expect(await readBeta(userId)).toBe(false);
+    });
+
+    it('reports the state in the admin listing', async () => {
+      const userId = await seedUser();
+      await putBeta(userId, { beta: true });
+
+      const body = (await (await app.request('/api/user')).json()) as {
+        data: { id: number; beta: boolean }[];
+      };
+      expect(body.data.find((u) => u.id === userId)?.beta).toBe(true);
     });
   });
 

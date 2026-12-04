@@ -175,6 +175,9 @@ export type PutSubjectCategoriesResponse = Ok<'putApiSubjectByIdCategory'>
 
 export type GetSubscriptionHistoryResponse = Ok<'getApiSubscriptionHistory'>
 
+export type GetUserListResponse = Ok<'getApiUser'>
+/** One row of the admin user table: `User` plus that user's billing state. */
+export type AdminUser = GetUserListResponse['data'][number]
 export type GetUserHistoryResponse = Ok<'getApiUserHistory'>
 export type GetUserMeResponse = Ok<'getApiUserMe'>
 export type PutUserMeResponse = Ok<'putApiUserMe'>
@@ -182,6 +185,9 @@ export type GetUserStatsResponse = Ok<'getApiUserStats'>
 /** One subject's mastery breakdown, as GET /api/user/stats lists it. */
 export type StatsSubject = GetUserStatsResponse[number]
 export type PostUserSyncResponse = Ok<'postApiUserSync'>
+export type PutUserBetaResponse = Ok<'putApiUserByIdBeta'>
+export type PutUserPointsResponse = Ok<'putApiUserByIdPoints'>
+export type PutUserSubscriptionResponse = Ok<'putApiUserByIdSubscription'>
 
 export type GetWalletResponse = Ok<'getApiWallet'>
 

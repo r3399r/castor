@@ -4,44 +4,91 @@ import { useEffect, useState } from 'react'
 import { ApiError, apiFetch, apiPut, LIMIT } from '@/lib/api'
 import { formatNumber } from '@/lib/number'
 import Pagination from '@/components/Pagination'
-import { ErrorState, LoadingState, PageHeader, TableFrame } from '@/components/ui'
+import {
+  Button,
+  EmptyState,
+  ErrorState,
+  Field,
+  LoadingState,
+  Modal,
+  PageHeader,
+  TableFrame,
+} from '@/components/ui'
 import SortableTh, { type SortDirection } from '@/components/SortableTh'
-import type { Paginate } from '@/types/api'
+import type {
+  AdminUser,
+  GetUserListResponse,
+  PutUserBetaResponse,
+  PutUserPointsResponse,
+  PutUserSubscriptionResponse,
+} from '@/types/api'
 
-type SubscriptionStatus = { active: boolean; plan: string | null; expiresAt: string | null }
-
-type UserDto = {
-  id: number
-  email: string | null
-  name: string | null
-  avatar: string | null
-  lastLoginAt: string | null
-  subscription: SubscriptionStatus
-  /** Spendable balance. */
-  totalPoints: number
-  /** Only ever increases; what the leaderboard ranks on. */
-  lifetimePoints: number
-}
-
-type PointsAdjustResponse = { totalPoints: number; lifetimePoints: number; delta: number }
+// Generated from the OpenAPI document rather than written out here: the
+// three hand-written shapes this file used to carry (the row, the
+// subscription and the points reply) typechecked green while proving
+// nothing about what the server sends -- the lesson recorded in
+// AGENTS.md. Aliasing the generated types is also what makes a column
+// added to the user DTO, such as `beta`, a compile error here rather
+// than a silent absence.
 
 // A testing affordance, so the amounts are the ones worth typing once:
 // enough to redeem something, and enough to not bother again for a while.
 const PRESET_AMOUNTS = [100, 1000]
+
+const input =
+  'w-full rounded-md border border-brown-300 bg-white px-3 py-2 text-sm text-black-900 outline-none focus:border-blue-700'
+
+const actionButton =
+  'rounded-md border border-brown-300 px-2 py-1.5 text-center text-xs leading-tight text-black-700 transition hover:bg-beige-200 disabled:cursor-not-allowed disabled:opacity-50'
 
 type SortColumn = 'id' | 'email' | 'name' | 'lastLoginAt'
 
 const formatDateTime = (value: string | null) =>
   value ? new Date(value).toLocaleString('zh-TW') : '-'
 
+/**
+ * Breaks a four-character button label after the second character.
+ *
+ * The action column holds three buttons side by side; on one line they
+ * push the table wider than the viewport. The break is written out
+ * rather than left to the browser because every label here is verb +
+ * noun (加入／封測), and a width-driven wrap would sometimes split it
+ * 3+1. `處理中…` breaks the same way so the button keeps its height
+ * while the request is in flight.
+ */
+/** 是 / 否, in the same pill on the wide table and the narrow cards. */
+const StatusPill = ({ on }: { on: boolean }) => (
+  <span
+    className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${
+      on ? 'bg-[#E8F1EA] text-[#2F6B4F]' : 'bg-beige-200 text-black-500'
+    }`}
+  >
+    {on ? '是' : '否'}
+  </span>
+)
+
+const twoLines = (label: string) => (
+  <>
+    {label.slice(0, 2)}
+    <br />
+    {label.slice(2)}
+  </>
+)
+
 export default function UserClient() {
-  const [users, setUsers] = useState<UserDto[] | null>(null)
+  const [users, setUsers] = useState<AdminUser[] | null>(null)
+  const [betaTogglingId, setBetaTogglingId] = useState<number | null>(null)
   const [togglingId, setTogglingId] = useState<number | null>(null)
-  // One amount for the whole table rather than an input per row: the
-  // admin picks a size once and then clicks +/- on whichever users they
-  // are setting up, which is the actual workflow.
   const [adjustAmount, setAdjustAmount] = useState(100)
   const [adjustingId, setAdjustingId] = useState<number | null>(null)
+  // The id, not the row: the modal shows the balance as it stands after
+  // each adjustment, and the row object is replaced on every success.
+  // Holding the row itself would pin the modal to a stale copy.
+  const [pointsUserId, setPointsUserId] = useState<number | null>(null)
+  // Kept apart from `error`, which replaces the whole table: a refused
+  // debit is routine, and blanking the page behind the modal for it
+  // would lose the admin's place.
+  const [pointsError, setPointsError] = useState<string | null>(null)
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
   const [loading, setLoading] = useState(true)
@@ -53,11 +100,11 @@ export default function UserClient() {
   // Patches the one row in place rather than refetching the page: a
   // reload would lose the admin's scroll position and re-sort, and the
   // response already says what the new state is.
-  const toggleSubscription = async (user: UserDto) => {
+  const toggleSubscription = async (user: AdminUser) => {
     setTogglingId(user.id)
     setError(null)
     try {
-      const next = await apiPut<SubscriptionStatus>(`user/${user.id}/subscription`, {
+      const next = await apiPut<PutUserSubscriptionResponse>(`user/${user.id}/subscription`, {
         active: !user.subscription.active,
       })
       setUsers((prev) =>
@@ -71,6 +118,38 @@ export default function UserClient() {
   }
 
   /**
+   * Adds one user to the closed-beta whitelist, or takes them off it.
+   *
+   * This is the only way onto the list, and while the API runs with
+   * BETA_MODE on it is what decides whether an account can draw
+   * questions and submit answers at all -- so the table says 封測 rather
+   * than anything subtler, and the state is a badge like the
+   * subscription one beside it.
+   *
+   * Patches the row from the response for the same reason
+   * toggleSubscription does. One caveat worth knowing before asking a
+   * user to retry: the flag reaches their browser through POST
+   * /user/sync, which runs once per sign-in, so someone invited while
+   * they have /adaptive open sees it after a reload.
+   */
+  const toggleBeta = async (user: AdminUser) => {
+    setBetaTogglingId(user.id)
+    setError(null)
+    try {
+      const next = await apiPut<PutUserBetaResponse>(`user/${user.id}/beta`, {
+        beta: !user.beta,
+      })
+      setUsers((prev) =>
+        (prev ?? []).map((u) => (u.id === user.id ? { ...u, beta: next.beta } : u))
+      )
+    } catch {
+      setError(`無法切換 ${user.email ?? user.id} 的封測名單狀態。`)
+    } finally {
+      setBetaTogglingId(null)
+    }
+  }
+
+  /**
    * Moves one user's balance by `delta`.
    *
    * Patches the row from the response for the same reason
@@ -79,11 +158,11 @@ export default function UserClient() {
    * figures move differently: a credit raises both, a debit only the
    * spendable one.
    */
-  const adjustPoints = async (user: UserDto, delta: number) => {
+  const adjustPoints = async (user: AdminUser, delta: number) => {
     setAdjustingId(user.id)
-    setError(null)
+    setPointsError(null)
     try {
-      const next = await apiPut<PointsAdjustResponse>(`user/${user.id}/points`, { delta })
+      const next = await apiPut<PutUserPointsResponse>(`user/${user.id}/points`, { delta })
       setUsers((prev) =>
         (prev ?? []).map((u) =>
           u.id === user.id
@@ -95,7 +174,7 @@ export default function UserClient() {
       // The one failure that is routine rather than exceptional: the
       // column is unsigned, so a debit cannot take a balance below zero.
       const who = user.email ?? user.id
-      setError(
+      setPointsError(
         e instanceof ApiError && e.code === 'INSUFFICIENT_POINTS'
           ? `${who} 目前只有 ${formatNumber(user.totalPoints)} 點，不能扣 ${formatNumber(Math.abs(delta))} 點。`
           : `無法調整 ${who} 的點數。`
@@ -113,7 +192,7 @@ export default function UserClient() {
     setLoading(true)
     setError(null)
     try {
-      const res = await apiFetch<Paginate<UserDto>>('user', {
+      const res = await apiFetch<GetUserListResponse>('user', {
         limit: LIMIT,
         offset: (targetPage - 1) * LIMIT,
         sort,
@@ -142,6 +221,56 @@ export default function UserClient() {
     load(1, column, direction)
   }
 
+  /**
+   * The three writes, rendered identically in the table's 操作 column and
+   * at the foot of each card. `stretch` is the only difference: in a card
+   * they share the full width, in a table cell they stay button-sized.
+   *
+   * The labels state what the click will do, not what the user currently
+   * is -- the 是/否 pills already say that, and a button reading 封測
+   * would be ambiguous about which way it goes.
+   */
+  const actions = (user: AdminUser, stretch = false) => (
+    <div className={`flex items-start gap-2 ${stretch ? 'w-full' : ''}`}>
+      <button
+        type="button"
+        onClick={() => toggleBeta(user)}
+        disabled={betaTogglingId === user.id}
+        className={`${actionButton} ${stretch ? 'flex-1' : ''}`}
+      >
+        {twoLines(
+          betaTogglingId === user.id ? '處理中…' : user.beta ? '移出封測' : '加入封測'
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={() => toggleSubscription(user)}
+        disabled={togglingId === user.id}
+        className={`${actionButton} ${stretch ? 'flex-1' : ''}`}
+      >
+        {twoLines(
+          togglingId === user.id
+            ? '處理中…'
+            : user.subscription.active
+              ? '取消訂閱'
+              : '開通訂閱'
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setPointsError(null)
+          setPointsUserId(user.id)
+        }}
+        className={`${actionButton} ${stretch ? 'flex-1' : ''}`}
+      >
+        {twoLines('調整點數')}
+      </button>
+    </div>
+  )
+
+  const pointsUser = (users ?? []).find((u) => u.id === pointsUserId) ?? null
+
   if (loading && users === null) {
     return <LoadingState />
   }
@@ -154,7 +283,11 @@ export default function UserClient() {
     <div className="pb-page-bottom">
       <PageHeader title="使用者管理" />
 
-      <TableFrame className="mt-4">
+      {/* The ten columns need roughly 1100px to read without wrapping;
+          below md the same rows are rendered as cards instead, rather
+          than left to scroll sideways. Only one of the two is ever in
+          the layout, so no row is announced twice. */}
+      <TableFrame className="mt-4 hidden md:block">
         <table className="w-full text-left text-sm">
           <thead>
             <tr className="border-b border-brown-300/60 text-xs font-medium text-black-700">
@@ -162,38 +295,25 @@ export default function UserClient() {
               <SortableTh label="Email" column="email" activeColumn={sortColumn} direction={sortDirection} onSort={handleSort} />
               <SortableTh label="名稱" column="name" activeColumn={sortColumn} direction={sortDirection} onSort={handleSort} />
               <th className="px-4 py-3">大頭貼</th>
+              <th className="px-4 py-3">封測</th>
               <th className="px-4 py-3">訂閱</th>
-              <th className="px-4 py-3">
-                <div className="flex items-center gap-2 whitespace-nowrap">
-                  <span>點數</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={1000000}
-                    value={adjustAmount}
-                    onChange={(e) => setAdjustAmount(Number(e.target.value))}
-                    className="w-20 rounded-md border border-brown-300 px-2 py-1 text-xs font-normal tabular-nums"
-                    aria-label="調整點數的數量"
-                  />
-                  {PRESET_AMOUNTS.map((amount) => (
-                    <button
-                      key={amount}
-                      type="button"
-                      onClick={() => setAdjustAmount(amount)}
-                      className="rounded border border-brown-300 px-1.5 py-0.5 text-[11px] font-normal text-black-500 transition hover:bg-beige-200"
-                    >
-                      {amount}
-                    </button>
-                  ))}
-                </div>
-              </th>
+              {/* Two columns, because the two figures answer different
+                  questions and move differently: a credit raises both, a
+                  debit only the spendable one. */}
+              <th className="px-4 py-3 text-right">目前點數</th>
+              <th className="px-4 py-3 text-right">累計點數</th>
               <SortableTh label="最後登入時間" column="lastLoginAt" activeColumn={sortColumn} direction={sortDirection} onSort={handleSort} />
+              {/* Both writes live here rather than beside the badge each
+                  one flips: the 封測 and 訂閱 columns are read at a glance
+                  down the page, and a button in the middle of that scan
+                  is both a wider column and a thing to mis-click. */}
+              <th className="px-4 py-3">操作</th>
             </tr>
           </thead>
           <tbody>
             {(users ?? []).length === 0 && (
               <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-black-300">
+                <td colSpan={10} className="px-4 py-8 text-center text-black-300">
                   尚無使用者
                 </td>
               </tr>
@@ -201,7 +321,12 @@ export default function UserClient() {
             {(users ?? []).map((user) => (
               <tr key={user.id} className="border-b border-brown-300/30 last:border-0">
                 <td className="px-4 py-3 text-black-500">{user.id}</td>
-                <td className="px-4 py-3 text-black-900">{user.email ?? '-'}</td>
+                {/* break-all, not break-words: an address is one
+                    unbroken token, so word wrapping never fires on it and
+                    the column grows to fit the longest one on the page. */}
+                <td className="max-w-[200px] break-all px-4 py-3 text-black-900">
+                  {user.email ?? '-'}
+                </td>
                 <td className="px-4 py-3 text-black-900">{user.name ?? '-'}</td>
                 <td className="px-4 py-3">
                   {user.avatar ? (
@@ -216,79 +341,202 @@ export default function UserClient() {
                   )}
                 </td>
                 <td className="px-4 py-3">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
-                        user.subscription.active
-                          ? 'bg-[#E8F1EA] text-[#2F6B4F]'
-                          : 'bg-beige-200 text-black-500'
-                      }`}
-                    >
-                      {user.subscription.active ? '訂閱中' : '未訂閱'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => toggleSubscription(user)}
-                      disabled={togglingId === user.id}
-                      className="rounded-md border border-brown-300 px-3 py-1.5 text-xs text-black-700 transition hover:bg-beige-200 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {togglingId === user.id
-                        ? '處理中…'
-                        : user.subscription.active
-                          ? '取消訂閱'
-                          : '開通訂閱'}
-                    </button>
-                  </div>
+                  <StatusPill on={user.beta} />
                 </td>
                 <td className="px-4 py-3">
-                  <div className="flex items-center gap-2 whitespace-nowrap">
-                    <span className="tabular-nums font-bold text-black-900">
-                      {formatNumber(user.totalPoints)}
-                    </span>
-                    {/* Shown because a credit moves it and a debit does
-                        not, which is otherwise invisible and surprising. */}
-                    <span className="text-[11px] text-black-300 tabular-nums">
-                      累計 {formatNumber(user.lifetimePoints)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => adjustPoints(user, adjustAmount)}
-                      disabled={adjustingId === user.id || adjustAmount < 1}
-                      className="rounded-md border border-brown-300 px-2 py-1 text-xs text-black-700 transition hover:bg-beige-200 disabled:cursor-not-allowed disabled:opacity-50"
-                      aria-label={`為 ${user.email ?? user.id} 增加 ${adjustAmount} 點`}
-                    >
-                      ＋
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => adjustPoints(user, -adjustAmount)}
-                      disabled={
-                        adjustingId === user.id ||
-                        adjustAmount < 1 ||
-                        user.totalPoints < adjustAmount
-                      }
-                      className="rounded-md border border-brown-300 px-2 py-1 text-xs text-black-700 transition hover:bg-beige-200 disabled:cursor-not-allowed disabled:opacity-50"
-                      aria-label={`為 ${user.email ?? user.id} 扣除 ${adjustAmount} 點`}
-                    >
-                      －
-                    </button>
-                    {adjustingId === user.id && (
-                      <span className="text-[11px] text-black-300">處理中…</span>
-                    )}
-                  </div>
+                  <StatusPill on={user.subscription.active} />
+                </td>
+                <td className="px-4 py-3 text-right font-bold tabular-nums text-black-900">
+                  {formatNumber(user.totalPoints)}
+                </td>
+                <td className="px-4 py-3 text-right tabular-nums text-black-500">
+                  {formatNumber(user.lifetimePoints)}
                 </td>
                 <td className="px-4 py-3 text-black-500">{formatDateTime(user.lastLoginAt)}</td>
+                <td className="px-4 py-3">{actions(user)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </TableFrame>
 
+      <div className="md:hidden">
+        {/* Sorting lives in the table head, which is gone here, so the
+            two controls it provided are restated: which column, and
+            which way. */}
+        <div className="mt-4 flex items-center gap-2">
+          <span className="text-xs text-black-500">排序</span>
+          <select
+            value={sortColumn}
+            onChange={(e) => handleSort(e.target.value as SortColumn)}
+            className="rounded-md border border-brown-300 bg-white px-2 py-1 text-xs text-black-900"
+            aria-label="排序欄位"
+          >
+            <option value="id">ID</option>
+            <option value="email">Email</option>
+            <option value="name">名稱</option>
+            <option value="lastLoginAt">最後登入時間</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => handleSort(sortColumn)}
+            className="rounded-md border border-brown-300 px-2 py-1 text-xs text-black-700 transition hover:bg-beige-200"
+          >
+            {sortDirection === 'asc' ? '正序 ↑' : '倒序 ↓'}
+          </button>
+        </div>
+
+        {(users ?? []).length === 0 && <EmptyState className="mt-3">尚無使用者</EmptyState>}
+
+        <div className="mt-3 flex flex-col gap-3">
+          {(users ?? []).map((user) => (
+            <div
+              key={user.id}
+              className="rounded-xl border border-brown-300 bg-white/70 p-4"
+            >
+              <div className="flex items-start gap-3">
+                {user.avatar ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={user.avatar}
+                    alt={user.name ?? 'avatar'}
+                    className="h-10 w-10 shrink-0 rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="h-10 w-10 shrink-0 rounded-full bg-beige-200" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-bold text-black-900">{user.name ?? '-'}</div>
+                  <div className="break-all text-xs text-black-500">{user.email ?? '-'}</div>
+                </div>
+                <span className="shrink-0 text-xs tabular-nums text-black-300">#{user.id}</span>
+              </div>
+
+              <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-black-500">封測</dt>
+                  <dd>
+                    <StatusPill on={user.beta} />
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-black-500">訂閱</dt>
+                  <dd>
+                    <StatusPill on={user.subscription.active} />
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-black-500">目前點數</dt>
+                  <dd className="font-bold tabular-nums text-black-900">
+                    {formatNumber(user.totalPoints)}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-black-500">累計點數</dt>
+                  <dd className="tabular-nums text-black-500">
+                    {formatNumber(user.lifetimePoints)}
+                  </dd>
+                </div>
+                <div className="col-span-2 flex items-center justify-between gap-2">
+                  <dt className="text-black-500">最後登入</dt>
+                  <dd className="text-black-500">{formatDateTime(user.lastLoginAt)}</dd>
+                </div>
+              </dl>
+
+              <div className="mt-3 border-t border-brown-300/40 pt-3">
+                {actions(user, true)}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
       <Pagination
         page={page}
         totalPages={totalPages}
         onChange={(p) => load(p, sortColumn, sortDirection)}
       />
+
+      {pointsUser && (
+        <Modal
+          title={`調整點數 — ${pointsUser.email ?? pointsUser.name ?? `#${pointsUser.id}`}`}
+          onClose={() => setPointsUserId(null)}
+        >
+          {/* The modal stays open after a successful adjustment, and the
+              two figures below are read back out of the patched row, so
+              the admin sees the result of the click they just made
+              before deciding whether to make another. */}
+          <div className="flex flex-col gap-4">
+            <div className="flex gap-8">
+              <div>
+                <div className="text-xs text-black-500">目前點數</div>
+                <div className="text-lg font-bold tabular-nums text-black-900">
+                  {formatNumber(pointsUser.totalPoints)}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-black-500">累計點數</div>
+                <div className="text-lg font-bold tabular-nums text-black-900">
+                  {formatNumber(pointsUser.lifetimePoints)}
+                </div>
+              </div>
+            </div>
+
+            <Field
+              label="調整數量"
+              hint="增加會同時提高目前點數與累計點數；扣除只減目前點數，累計不變。"
+            >
+              <input
+                type="number"
+                min={1}
+                max={1000000}
+                value={adjustAmount}
+                onChange={(e) => setAdjustAmount(Number(e.target.value))}
+                className={input}
+                autoFocus
+              />
+            </Field>
+
+            <div className="flex gap-2">
+              {PRESET_AMOUNTS.map((amount) => (
+                <button
+                  key={amount}
+                  type="button"
+                  onClick={() => setAdjustAmount(amount)}
+                  className="rounded border border-brown-300 px-2 py-1 text-xs text-black-500 transition hover:bg-beige-200"
+                >
+                  {formatNumber(amount)}
+                </button>
+              ))}
+            </div>
+
+            {pointsError && <ErrorState>{pointsError}</ErrorState>}
+
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setPointsUserId(null)}>
+                關閉
+              </Button>
+              {/* Disabled rather than left to fail: the column is
+                  unsigned, so a debit past zero is refused by the API. */}
+              <Button
+                variant="secondary"
+                onClick={() => adjustPoints(pointsUser, -adjustAmount)}
+                loading={adjustingId === pointsUser.id}
+                disabled={adjustAmount < 1 || pointsUser.totalPoints < adjustAmount}
+              >
+                扣除
+              </Button>
+              <Button
+                onClick={() => adjustPoints(pointsUser, adjustAmount)}
+                loading={adjustingId === pointsUser.id}
+                disabled={adjustAmount < 1}
+              >
+                增加
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }

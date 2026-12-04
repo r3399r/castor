@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { BETA_SALE_SPECIES_CODES, isBetaLocked, isBetaMode } from 'src/lib/beta';
+import {
+  BETA_SALE_SPECIES_CODES,
+  hasPracticeAccess,
+  isBetaLocked,
+  isBetaMode,
+} from 'src/lib/beta';
 
 /**
  * The flag's failure direction is what matters here, not the happy path:
@@ -79,5 +84,54 @@ describe('isBetaLocked', () => {
   it('sells at least one egg, and not the subscriber-only one', () => {
     expect(BETA_SALE_SPECIES_CODES.length).toBeGreaterThan(0);
     expect(BETA_SALE_SPECIES_CODES).not.toContain('fennec');
+  });
+});
+
+/**
+ * The closed-beta practice whitelist, and the direction that matters is
+ * the one the other two flags do not share: this must fail **open**.
+ *
+ * `user.beta` alone, or `isBetaMode() ? user.beta : user.beta`, would
+ * lock every existing account out of practice the moment BETA_MODE came
+ * off -- a product-wide outage caused by turning a flag off, which is
+ * the one deploy nobody expects to break anything. The tests below pin
+ * both halves so that phrasing cannot come back.
+ */
+describe('hasPracticeAccess', () => {
+  const original = process.env.BETA_MODE;
+
+  afterEach(() => {
+    if (original === undefined) delete process.env.BETA_MODE;
+    else process.env.BETA_MODE = original;
+  });
+
+  it('lets everyone practise outside beta, on or off the list', () => {
+    delete process.env.BETA_MODE;
+    expect(hasPracticeAccess({ beta: false })).toBe(true);
+    expect(hasPracticeAccess({ beta: true })).toBe(true);
+  });
+
+  // The failure direction: a typo in BETA_MODE must not close practice.
+  it.each(['false', 'False', 'TRUE', '1', 'yes', ''])(
+    'lets a user off the list practise when BETA_MODE is %o',
+    (value) => {
+      process.env.BETA_MODE = value;
+      expect(hasPracticeAccess({ beta: false })).toBe(true);
+    }
+  );
+
+  it('admits only the list under beta', () => {
+    process.env.BETA_MODE = 'true';
+    expect(hasPracticeAccess({ beta: true })).toBe(true);
+    expect(hasPracticeAccess({ beta: false })).toBe(false);
+  });
+
+  // Beta is the opposite way round for the two things it gates: it opens
+  // the paid features to everyone and closes practice to all but the
+  // list. A refactor that unified them would break exactly this.
+  it('is independent of the paid-feature side of beta', () => {
+    process.env.BETA_MODE = 'true';
+    expect(isBetaMode()).toBe(true);
+    expect(hasPracticeAccess({ beta: false })).toBe(false);
   });
 });

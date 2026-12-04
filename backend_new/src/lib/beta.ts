@@ -71,3 +71,37 @@ export const BETA_SALE_SPECIES_CODES: readonly string[] = ['cat', 'bird', 'deer'
  */
 export const isBetaLocked = (code: string): boolean =>
   isBetaMode() && !BETA_SALE_SPECIES_CODES.includes(code);
+
+/**
+ * Whether this user may draw questions and submit answers.
+ *
+ * Beta opens every paid feature to everyone (above) and closes the
+ * one thing that costs real question bank exposure: practice itself.
+ * `user.beta` is the invite list, and this is the whole rule --
+ * outside beta the column is not consulted, so **ending beta needs no
+ * backfill**. Getting that direction right is the point: the opposite
+ * phrasing (`user.beta` alone) would lock every existing user out of
+ * the product the moment BETA_MODE came off, and nothing would fail
+ * loudly enough to catch it.
+ *
+ * It therefore fails *open* when BETA_MODE is missing or misspelled,
+ * which is the opposite direction from `isBetaMode`'s other two uses
+ * and is still the right one: a typo there costs a closed invite list,
+ * not a locked-out product, and the invite list is a soft-launch
+ * measure rather than a paywall.
+ *
+ * Takes the column rather than a user id so it needs no query: every
+ * caller is behind `requireUser`, which has already resolved the row.
+ *
+ * Enforced by `requirePracticeAccess`
+ * (src/middleware/requirePracticeAccess.ts) on the two routes that
+ * matter -- GET /api/question/adaptive and POST /api/reply -- and
+ * mirrored in the webapp by `resolvePracticeAccess`
+ * (webapp/lib/beta.ts), which is what draws the invite notice on
+ * /adaptive. The reads around them are deliberately left open: a user
+ * off the list can still see their (empty) history, their wrong-answer
+ * book and every public page, because the gate is on *earning*, not on
+ * looking.
+ */
+export const hasPracticeAccess = (user: { beta: boolean }): boolean =>
+  !isBetaMode() || user.beta;

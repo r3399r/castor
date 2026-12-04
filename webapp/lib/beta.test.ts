@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { isBetaMode, resolveEntitlement, resolveSubscriberOnly } from '@/lib/beta'
+import {
+  isBetaMode,
+  resolveEntitlement,
+  resolvePracticeAccess,
+  resolveSubscriberOnly,
+} from '@/lib/beta'
 
 describe('isBetaMode', () => {
   const original = process.env.NEXT_PUBLIC_BETA_MODE
@@ -94,5 +99,63 @@ describe('resolveSubscriberOnly', () => {
     process.env.NEXT_PUBLIC_BETA_MODE = 'true'
     expect(resolveEntitlement({ entitled: false })).toBe(true)
     expect(resolveSubscriberOnly({ entitled: false })).toBe(false)
+  })
+})
+
+/**
+ * The practice whitelist's three states, and the two that are easy to
+ * get wrong: `null` must not read as "not invited" (the notice would
+ * flash at an invited user on every load), and no-beta must not read as
+ * "not invited" either (the notice would be permanent for everyone once
+ * beta ends).
+ */
+describe('resolvePracticeAccess', () => {
+  const original = process.env.NEXT_PUBLIC_BETA_MODE
+
+  afterEach(() => {
+    if (original === undefined) delete process.env.NEXT_PUBLIC_BETA_MODE
+    else process.env.NEXT_PUBLIC_BETA_MODE = original
+  })
+
+  describe('outside beta', () => {
+    beforeEach(() => {
+      delete process.env.NEXT_PUBLIC_BETA_MODE
+    })
+
+    it('allows practice without waiting for sync', () => {
+      expect(resolvePracticeAccess(null)).toBe(true)
+    })
+
+    it('ignores the column entirely', () => {
+      expect(resolvePracticeAccess({ beta: false })).toBe(true)
+      expect(resolvePracticeAccess({ beta: true })).toBe(true)
+    })
+  })
+
+  describe('under beta', () => {
+    beforeEach(() => {
+      process.env.NEXT_PUBLIC_BETA_MODE = 'true'
+    })
+
+    it('is unknown until sync answers', () => {
+      expect(resolvePracticeAccess(null)).toBe(null)
+    })
+
+    it('follows the column', () => {
+      expect(resolvePracticeAccess({ beta: true })).toBe(true)
+      expect(resolvePracticeAccess({ beta: false })).toBe(false)
+    })
+  })
+
+  // The two sides of beta point opposite ways: everyone gets the paid
+  // features, only the list gets to practise. Pinned together here
+  // because a refactor that shared one resolver would look like a
+  // simplification.
+  it('is the opposite way round from resolveEntitlement', () => {
+    process.env.NEXT_PUBLIC_BETA_MODE = 'true'
+    expect(resolveEntitlement(null)).toBe(true)
+    expect(resolvePracticeAccess(null)).toBe(null)
+    expect(resolveEntitlement({ entitled: false })).toBe(true)
+    expect(resolvePracticeAccess({ beta: false })).toBe(false)
   })
 })

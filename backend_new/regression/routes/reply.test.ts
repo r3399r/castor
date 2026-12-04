@@ -261,6 +261,86 @@ describe('reply routes', () => {
       expect(res.status).toBe(401);
     });
 
+    /**
+     * The closed-beta invite list. Answering is one of the two things
+     * beta gates -- the other is GET /api/question/adaptive -- and the
+     * assertion that nothing was written matters as much as the status:
+     * the handler awards points, updates mastery and fills the
+     * wrong-question book, so a gate that ran too late would be no gate.
+     */
+    describe('the closed-beta whitelist', () => {
+      afterEach(() => {
+        delete process.env.BETA_MODE;
+      });
+
+      const seedQuestion = async () => {
+        const { subjectId, examId, conceptId } = await seedFixture();
+        return createQuestion(subjectId, examId, { answer: 'A', conceptIds: [conceptId] });
+      };
+
+      it('refuses a user who is not on the list under BETA_MODE', async () => {
+        const userId = await seedUser();
+        vi.mocked(verifyIdTokenUid).mockResolvedValue('fixture-uid');
+        const q = await seedQuestion();
+        process.env.BETA_MODE = 'true';
+
+        const res = await postReply([{ questionId: q.id, repliedAnswer: 'A' }]);
+
+        expect(res.status).toBe(403);
+        expect(await res.json()).toMatchObject({
+          status: 403,
+          name: 'ForbiddenError',
+          code: 'BETA_ACCESS_REQUIRED',
+        });
+        // Nothing scored, nothing awarded.
+        const [row] = await getDb().select().from(userTable).where(eq(userTable.id, userId));
+        expect(row.totalPoints).toBe(0);
+        expect(await getDb().select().from(replyTable)).toHaveLength(0);
+      });
+
+      it('lets a user on the list answer under BETA_MODE', async () => {
+        await getDb().insert(userTable).values({
+          firebaseUid: 'fixture-uid',
+          email: 'fixture-user@example.com',
+          beta: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+        vi.mocked(verifyIdTokenUid).mockResolvedValue('fixture-uid');
+        const q = await seedQuestion();
+        process.env.BETA_MODE = 'true';
+
+        const res = await postReply([{ questionId: q.id, repliedAnswer: 'A' }]);
+
+        expect(res.status).toBe(200);
+      });
+
+      // The direction that would be a product-wide outage: with beta off
+      // the column is not consulted, so nobody needs backfilling when
+      // beta ends.
+      it('ignores the list when BETA_MODE is off', async () => {
+        await seedUser();
+        vi.mocked(verifyIdTokenUid).mockResolvedValue('fixture-uid');
+        const q = await seedQuestion();
+
+        const res = await postReply([{ questionId: q.id, repliedAnswer: 'A' }]);
+
+        expect(res.status).toBe(200);
+      });
+
+      // Identity first: a gate that answered 403 before requireUser had
+      // resolved a row would be telling an anonymous caller which list
+      // they are not on.
+      it('still answers 401 for an unauthenticated caller under BETA_MODE', async () => {
+        process.env.BETA_MODE = 'true';
+        vi.mocked(verifyIdTokenUid).mockResolvedValue(null);
+
+        const res = await postReply([{ questionId: 1, repliedAnswer: 'A' }]);
+
+        expect(res.status).toBe(401);
+      });
+    });
+
     it('scores a correct SINGLE answer as 10 and a wrong one as 0', async () => {
       await seedUser();
       vi.mocked(verifyIdTokenUid).mockResolvedValue('fixture-uid');

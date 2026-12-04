@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { toErrorResponse } from 'src/lib/errorResponse';
 import { adminAuth, requireAdmin } from 'src/middleware/adminAuth';
 import { apiOrigin } from 'src/middleware/apiOrigin';
+import { requirePracticeAccess } from 'src/middleware/requirePracticeAccess';
 import { requestLogger } from 'src/middleware/requestLogger';
 import { requireSubscription } from 'src/middleware/requireSubscription';
 import { requireUser } from 'src/middleware/requireUser';
@@ -119,6 +120,13 @@ export const app = new Hono()
   .use('/api/question/*', adminAuth)
   .use('/api/question/*', transaction)
   .use('/api/question/adaptive', requireUser)
+  // The closed-beta invite list, after requireUser because it reads the
+  // row that resolves. Drawing questions is half of what beta gates; the
+  // other half is POST /api/reply, gated per-route in reply.ts so the
+  // history GET beside it stays readable. Exact path, not the wildcard:
+  // every other route in this group is admin-facing and must not start
+  // demanding an app user row.
+  .use('/api/question/adaptive', requirePracticeAccess)
   // requireAdmin on top of the group's adminAuth, which only gates
   // mutating methods -- this is a GET, so adminAuth alone would leave it
   // open to any signed-in user. It returns the full extraction
