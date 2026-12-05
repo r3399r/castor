@@ -50,7 +50,7 @@ export const DEFAULT_CATEGORY_KIND: CategoryKind = 'admission';
 
 const CATEGORY_KIND_NAMES: Record<CategoryKind, string> = {
   admission: '入學考試',
-  national: '國家考試',
+  national: '公職考試',
   license: '專技證照',
 };
 
