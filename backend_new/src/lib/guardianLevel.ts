@@ -36,7 +36,11 @@ export const LEVEL_XP_THRESHOLDS = [2_500, 7_500, 22_500, 67_500];
 
 export const MAX_LEVEL = LEVEL_XP_THRESHOLDS.length + 1;
 
-/** The XP needed for the next level, or null for a guardian already maxed. */
+/**
+ * The cumulative xp a guardian reaches the next level at, or null for one
+ * already maxed. A total, not a remainder: subtract the guardian's own `xp`
+ * to get what it still owes.
+ */
 export const nextLevelXp = (level: number): number | null =>
   level < MAX_LEVEL ? LEVEL_XP_THRESHOLDS[level - 1] : null;
 

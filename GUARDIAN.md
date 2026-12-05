@@ -6,16 +6,21 @@
 
 ## 快速答案
 
-**六個地方，按順序。只有③ 會編譯失敗；其餘五個漏了都是無聲的。**
+**七個地方，按順序。只有③ 會編譯失敗；其餘六個漏了都是無聲的。**
 
 | | 做什麼 | 漏了會怎樣 |
 | --- | --- | --- |
 | ① `castor.guardian` 資料列（正式庫手跑） | 複製下方 SQL。**`category_id` 用子查詢取，不要手打 id** | 蛋不存在 |
 | ② `db/script/v2.0.0/insert_guardian.sql` | 同一列的 repo 副本 | 重建的 docker 資料庫少一顆蛋 |
 | ③ `webapp/lib/guardianArtwork.ts` | 兩處：`SpiritSpecies` 聯集 ＋ `spiritCatalog` 項目 | **TypeScript 編譯失敗**（唯一會吵的一處） |
-| ④ `webapp/public/illustrations/guardians/<code>/lv1..lv5.webp` | 五張圖 | 顯示鎖住的蛋 |
-| ⑤ `webapp/source-assets/png/illustrations/guardians/<code>/lv1..lv5.png` | 原始 PNG | 日後重壓圖沒來源 |
-| ⑥ `AGENTS.md` 的 **Guardian categories** 表 | 加一列 | 下一個 agent 照過期清單工作 |
+| ④ `mobile/lib/core/guardian_artwork.dart` | 同一份目錄的 Dart 副本：`spiritCatalog` 加一項（Dart 沒有那個聯集型別，所以**不會**編譯失敗） | **無聲**：手機 App 畫鎖住的蛋 |
+| ⑤ `webapp/public/illustrations/guardians/<code>/lv1..lv5.webp` | 五張圖 | 顯示鎖住的蛋 |
+| ⑥ `webapp/source-assets/png/illustrations/guardians/<code>/lv1..lv5.png` | 原始 PNG | 日後重壓圖沒來源 |
+| ⑦ `AGENTS.md` 的 **Guardian categories** 表 | 加一列 | 下一個 agent 照過期清單工作 |
+
+④ 是 2026-12-05 加進來的：手機 App 和 webapp 讀同一組圖（Dart 那邊用
+`Env.asset` 抓 webapp 的 `public/`，沒有第二份圖檔），但各有一份目錄常數。
+兩邊的 key 必須都等於 `guardian.code`。
 
 ### 三條硬規則
 
@@ -68,12 +73,31 @@ export const spiritCatalog: Record<SpiritSpecies, SpiritDefinition> = {
 沒有第三步。`category` 欄位已刪（類別是 `guardian.category_id` 的事），
 `artworkByCode` 對應表也已刪。
 
+### 前端之二（`mobile/lib/core/guardian_artwork.dart`，一處）
+
+```dart
+const spiritCatalog = <String, SpiritDefinition>{
+  'fox': SpiritDefinition(                      // ← key ＝ guardian.code
+    name: '夜行狐靈',
+    artwork: '/illustrations/guardians/fox',    // 沒圖就整個 artwork 省略
+    tone: SpiritTone.forest,
+    stages: ['初生', '萌芽', '探索', '茁壯', '綻放'],
+  ),
+};
+```
+
+同一份內容、同一組路徑，但這邊 key 是字串而不是型別聯集，**漏了不會編譯
+失敗**：`artworkFor()` 回 null，App 就畫鎖住的蛋。`mobile/test/guardian_artwork_test.dart`
+會檢查「有 artwork 的物種一定有五個 stages，而且路徑指向自己的目錄」，
+但它無法知道資料庫裡有哪些 code——那只有 `/admin/species` 看得到。
+
 ### 驗證（照順序，不要跳）
 
 ```bash
 cd backend_new && npm run typecheck     # 兩份 tsconfig 都跑
 cd webapp && npm run typecheck
 cd webapp && rm -rf .next out && npm run build
+cd mobile && dart analyze && flutter test   # 目錄那一份是字串 key，analyze 不會抓到漏項
 ```
 
 然後開 **`/admin/species`** —— 它是唯一同時從兩個方向檢查的地方，
@@ -117,9 +141,11 @@ localStorage 捐款 demo 刪除而更新。改動上述任一處時，連同這�
 | 4 | 同上 → `spiritCatalog` | `name`、`artwork`、`tone`、`stages` | 型別缺 key，編譯失敗 |
 | 5 | `webapp/public/illustrations/guardians/<code>/lv1..lv5.webp` | 五張圖 | **無聲**：`artworkFor()` 回 undefined，顯示鎖住的蛋 |
 | 6 | `webapp/source-assets/png/illustrations/guardians/<code>/` | 原始 PNG | 之後要重壓圖時沒有來源 |
-| 7 | `AGENTS.md` 的 **Guardian categories** 表 | 一列 | 下一個人（或 AI）讀到的是過期清單 |
+| 7 | `mobile/lib/core/guardian_artwork.dart` → `spiritCatalog` | `name`、`artwork`、`tone`、`stages`（key 是字串，不是型別） | **無聲**：`artworkFor()` 回 null，App 畫鎖住的蛋 |
+| 8 | `AGENTS.md` 的 **Guardian categories** 表 | 一列 | 下一個人（或 AI）讀到的是過期清單 |
 
-第 3、4 項會讓 build 失敗，所以不會漏。**真正會咬人的是 1 和 5**——它們都無聲。
+第 3、4 項會讓 build 失敗，所以不會漏。**真正會咬人的是 1、5 和 7**——它們都無聲。
+第 7 項是 webapp 第 3、4 項的 Dart 副本，少了那個會吵的型別聯集。
 
 （2026-11-21 之前這張表還有第 5 項 `artworkByCode`：一張 `guardian.code` → `SpiritSpecies`
 的對應表。code 改成物種名之後它變成恆等映射，已刪除，改為 `artworkFor(code)`。代價是
@@ -213,6 +239,22 @@ export const spiritCatalog: Record<SpiritSpecies, SpiritDefinition> = {
   `lib/donationDemo.ts`，幾小時後整支 demo 就跟著刪了。）
 - **`stages` 要正好五個**，`components/spirit/index.tsx` 直接用 `stages[level - 1]`。
   給三個的話 LV4、LV5 會顯示 `undefined`。
+
+同一件事要在 `mobile/lib/core/guardian_artwork.dart` 的 `spiritCatalog` 再做一次
+（2026-12-05 起）。內容完全一樣，差別只有兩點，而兩點都朝壞的方向：
+
+```dart
+  'myspecies': SpiritDefinition(
+    name: '某某精靈',
+    artwork: '/illustrations/guardians/myspecies',   // 沒圖就整個省略這行
+    tone: SpiritTone.forest,
+    stages: ['初生', '萌芽', '探索', '茁壯', '綻放'],
+  ),
+```
+
+- key 是字串，沒有型別聯集，所以**漏掉不會編譯失敗**；App 直接畫鎖住的蛋。
+- 圖檔路徑是 webapp 的 `public/`，由 `Env.asset` 補上 origin，所以**沒有第二份圖要放**
+  ——A-4 做完兩邊就都有圖了。路徑字串卻是兩份，所以兩邊都要是同一個目錄名。
 
 ### A-4. 圖檔
 

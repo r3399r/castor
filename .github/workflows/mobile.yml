@@ -36,8 +36,17 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed lib test
       - run: flutter analyze
       - run: flutter test
+      # BETA_MODE is a --dart-define, so it is a compile-time constant and a
+      # test cannot flip it the way the webapp's suite reassigns
+      # process.env. test/beta_test.dart asserts the behaviour of whichever
+      # side the build is on, so both sides have to run -- the gates it
+      # covers point opposite ways (beta opens the paid features to
+      # everyone and closes practice to the invite list), and only one of
+      # them is exercised per run.
+      - run: flutter test --dart-define=BETA_MODE=true
 
   build-android:
     needs: analyze-and-test

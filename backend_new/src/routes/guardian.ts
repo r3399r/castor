@@ -54,7 +54,12 @@ const guardianSchema = z.object({
     .number()
     .int()
     .nullable()
-    .describe('XP this guardian still needs for its next level, or null at the maximum'),
+    .describe(
+      'The cumulative xp threshold at which the next level is reached, or null at the ' +
+        'maximum -- `LEVEL_XP_THRESHOLDS[level - 1]`, not the amount still owed. A client ' +
+        'showing 「還需 N」 subtracts `xp` from this itself, and a progress bar runs `xp` from ' +
+        '0 up to this value.',
+    ),
   /**
    * Null for a species tied to no category -- which is what VIP is, and
    * what lets its owner direct the donation at any category.

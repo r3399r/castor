@@ -1,4 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Every screen reads the API, and the spirit artwork is fetched from
+         the webapp's origin rather than bundled. The debug and profile
+         manifests declare this for the Flutter tool's own connection; a
+         release build needs it declared here or the app ships unable to
+         reach anything. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="學益"
         android:name="${applicationName}"
