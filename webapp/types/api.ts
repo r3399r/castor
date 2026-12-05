@@ -170,6 +170,15 @@ export type GetStoreSpeciesResponse = Ok<'getApiStoreSpecies'>
 export type GetSubjectsResponse = Ok<'getApiSubject'>
 /** A subject in the admin list: `Subject` plus its comma-separated categories. */
 export type AdminSubject = GetSubjectsResponse['data'][number]
+export type GetSubjectResponse = Ok<'getApiSubjectById'>
+/**
+ * One concept group of a subject, as `GET /api/subject/{id}` sends it.
+ *
+ * Not `Paginate<ConceptGroup>['data'][number]`: this read nests the group's
+ * concepts and omits `subjectId` (the subject is the request) and
+ * `createdAt`. It is what /admin/concept's 科目 → 觀念群組 level picks from.
+ */
+export type SubjectConceptGroup = GetSubjectResponse['conceptGroups'][number]
 export type GetSubjectCategoriesResponse = Ok<'getApiSubjectByIdCategory'>
 export type PutSubjectCategoriesResponse = Ok<'putApiSubjectByIdCategory'>
 

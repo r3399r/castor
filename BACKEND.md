@@ -305,7 +305,7 @@ layer 提供 —— 沒掛 layer 的 `api` 每次 invoke 都 `ImportModuleError`
 | `GOOGLE_GENAI_API_KEY` | SSM `castor-google-genai-api-key` |
 | `GEMINI_MODEL` `GEMINI_FALLBACK_MODEL` | 寫在 template 裡，換模型是堆疊參數變更而非改碼重建 |
 | `ECPAY_MERCHANT_ID` `ECPAY_HASH_KEY` `ECPAY_HASH_IV` | SSM `castor-<env>-ecpay-*`，一組配套，一起換或都不換 |
-| `ECPAY_MODE` | SSM `castor-<env>-ecpay-mode`。**刻意不是 `!If [IsProd, ...]`** —— `dev.yml` 是故意部到 prod 堆疊的，綁堆疊名會讓一次普通 dev 部署開始刷真卡。`castor-prod-ecpay-mode` 的值是 `stage` 在上線前是正確狀態 |
+| `ECPAY_MODE` | SSM `castor-<env>-ecpay-mode`。**刻意不是 `!If [IsProd, ...]`** —— `dev.yml` 是故意部到 prod 堆疊的，綁堆疊名會讓一次普通 dev 部署開始刷真卡。`castor-prod-ecpay-mode` 的值是 `stage` 在上線前是正確狀態；**2.0.0 於 2026-12-05 發布後已不再是**——停在 `stage`，每筆真實購買都會在測試特約商店成功、不扣款，App 不會報錯，使用者免費拿到權限；改了還要重新部署才會生效 |
 | `PUBLIC_BASE_URL` | 由 CloudFront 的同一組參數推出來，瀏覽器被送回的 origin |
 
 **`ECPAY_CALLBACK_BASE_URL` 刻意不在那裡**，它的缺席就是修正本身。ECPay 的伺服器

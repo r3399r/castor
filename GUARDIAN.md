@@ -11,7 +11,7 @@
 | | 做什麼 | 漏了會怎樣 |
 | --- | --- | --- |
 | ① `castor.guardian` 資料列（正式庫手跑） | 複製下方 SQL。**`category_id` 用子查詢取，不要手打 id** | 蛋不存在 |
-| ② `db/script/v1.0.0/insert_guardian.sql` | 同一列的 repo 副本 | 重建的 docker 資料庫少一顆蛋 |
+| ② `db/script/v2.0.0/insert_guardian.sql` | 同一列的 repo 副本 | 重建的 docker 資料庫少一顆蛋 |
 | ③ `webapp/lib/guardianArtwork.ts` | 兩處：`SpiritSpecies` 聯集 ＋ `spiritCatalog` 項目 | **TypeScript 編譯失敗**（唯一會吵的一處） |
 | ④ `webapp/public/illustrations/guardians/<code>/lv1..lv5.webp` | 五張圖 | 顯示鎖住的蛋 |
 | ⑤ `webapp/source-assets/png/illustrations/guardians/<code>/lv1..lv5.png` | 原始 PNG | 日後重壓圖沒來源 |
@@ -112,7 +112,7 @@ localStorage 捐款 demo 刪除而更新。改動上述任一處時，連同這�
 | # | 位置 | 內容 | 漏掉的後果 |
 | --- | --- | --- | --- |
 | 1 | `castor.guardian` 資料列 | `code`（＝物種名）、`name`、`cost`、**`category_id`**、`requires_subscription`、`sort_order`、`is_active` | 蛋不存在，商店看不到 |
-| 2 | `db/script/v1.0.0/insert_guardian.sql` | 同一列的 repo 副本 | 全新環境（docker）沒有這顆蛋 |
+| 2 | `db/script/v2.0.0/insert_guardian.sql` | 同一列的 repo 副本 | 全新環境（docker）沒有這顆蛋 |
 | 3 | `webapp/lib/guardianArtwork.ts` → `SpiritSpecies` | 型別聯集加一個 key | TypeScript 編譯失敗（這是唯一會**吵**的一處） |
 | 4 | 同上 → `spiritCatalog` | `name`、`artwork`、`tone`、`stages` | 型別缺 key，編譯失敗 |
 | 5 | `webapp/public/illustrations/guardians/<code>/lv1..lv5.webp` | 五張圖 | **無聲**：`artworkFor()` 回 undefined，顯示鎖住的蛋 |
@@ -163,7 +163,7 @@ id 是 auto-increment，每個環境不一樣（正式庫的 guardian id 是 7�
 
 ### A-2. repo 的種子副本
 
-`db/script/v1.0.0/insert_guardian.sql` 加一列，**連同 `category_id` 的子查詢一起寫**——
+`db/script/v2.0.0/insert_guardian.sql` 加一列，**連同 `category_id` 的子查詢一起寫**——
 那支檔案現在每一列都自己帶 `category_id`（`(SELECT id FROM castor.charity_category
 WHERE code = '...')`），沒有任何回填會補它。新蛋的 code 不等於類別的 code 時尤其注意：
 子查詢要對**類別的** code，不是蛋自己的 code，否則回 NULL，全新環境會長出一隻 VIP。

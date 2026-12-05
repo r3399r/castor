@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react'
 import { ApiError, apiPost } from '@/lib/api'
 import { toApiImage } from '@/lib/imageFile'
+import { figureSlots, replaceFigureToken } from '@/lib/questionFigure'
 import type { PostQuestionFigureResponse } from '@/types/api'
 
 // Mirrors backend_new's QUESTION_FIGURE_MIME_TYPES, which is narrower than
@@ -10,17 +11,6 @@ import type { PostQuestionFigureResponse } from '@/types/api'
 // student looks at, so PDF (not a valid img source) and HEIC/HEIF (decode
 // only on Apple platforms) are out, however happily they would upload.
 const ACCEPTED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp']
-
-/**
- * Matches a placeholder the extraction prompt left behind, scheme and all.
- *
- * The scheme has to be part of the match: the prompt writes
- * `src="https://img-placeholder-1"`, so replacing only the
- * `img-placeholder-1` part would leave `https://` glued to the front of
- * the real URL and produce `https://https://bucket...`. Optional, because
- * a reply that omitted the scheme should still be fixable.
- */
-const PLACEHOLDER_PATTERN = /(?:https?:\/\/)?img-placeholder-\d+/g
 
 const describeFigureError = (e: unknown): string => {
   if (!(e instanceof ApiError))
@@ -32,40 +22,48 @@ const describeFigureError = (e: unknown): string => {
 }
 
 /**
- * Replaces the figure placeholders in a question draft with real URLs.
+ * Fills a question's figure placeholders, and replaces the figures already
+ * uploaded, by rewriting the text they appear in.
  *
- * Shown only while the pasted JSON still holds a placeholder, because
- * that is exactly the window in which it can be fixed: once the admin
- * submits, the broken img is stored on the question. `missingFields` in
- * the page blocks that submit, so this panel is the way out of the block
- * rather than an optional extra.
+ * **Every upload is a new object under a fresh random key; nothing is
+ * overwritten in S3.** Replacing the bytes at the existing key would be
+ * less code and is the wrong answer twice over: the question's `content`
+ * would not change, so `markFacebookPostStale` would see no content
+ * change and leave the published post standing with the old figure baked
+ * into its image, forever and silently (Facebook has no endpoint that
+ * swaps a published photo -- see AGENTS.md); and the old bytes would sit
+ * in every browser that had already loaded them, since the figure URL is
+ * the S3 object's own and carries no Cache-Control. A new URL makes the
+ * content change, which is exactly what both of those need. The
+ * superseded object is deliberately left in place: a page already open,
+ * and a post already published, still point at it.
  *
- * Works on the JSON text rather than the parsed objects so it can run
- * while the draft is still being hand-edited (and therefore possibly
- * unparseable), and so the admin sees their own formatting preserved.
+ * Works on text rather than parsed objects so it can run while a draft is
+ * still being hand-edited (and therefore possibly unparseable JSON), and
+ * so the admin's own formatting survives.
  */
 export default function QuestionFigurePanel({
-  questionsJson,
+  text,
   onReplace,
+  hint,
 }: {
-  questionsJson: string
-  /** Receives the JSON with every occurrence of one placeholder swapped. */
+  /** The content or draft holding the figures -- HTML or JSON, either way. */
+  text: string
+  /** Receives the text with every occurrence of one token swapped. */
   onReplace: (next: string) => void
+  /** What this panel is for here; the two callers are in different flows. */
+  hint: string
 }) {
   // Which placeholder is uploading, and the last error, keyed by token so
   // two placeholders report independently.
   const [busyToken, setBusyToken] = useState<string | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})
 
-  // Distinct, in the order they appear -- that is the order the figures
-  // appear in the question, which is how the admin knows which crop goes
-  // where.
-  const tokens = useMemo(() => {
-    const found = questionsJson.match(PLACEHOLDER_PATTERN) ?? []
-    return [...new Set(found)]
-  }, [questionsJson])
+  // See lib/questionFigure.ts for what counts as a figure here, and why
+  // the placeholders come first.
+  const slots = useMemo(() => figureSlots(text), [text])
 
-  if (tokens.length === 0) return null
+  if (slots.length === 0) return null
 
   const handlePick = async (token: string, file: File | undefined) => {
     if (!file || busyToken !== null) return
@@ -89,11 +87,7 @@ export default function QuestionFigurePanel({
         image
       )
 
-      // Replaced with a lookahead rather than a plain string replace:
-      // without it, swapping img-placeholder-1 would also rewrite the
-      // front of img-placeholder-10 and corrupt it.
-      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      onReplace(questionsJson.replace(new RegExp(`${escaped}(?!\\d)`, 'g'), url))
+      onReplace(replaceFigureToken(text, token, url))
     } catch (e) {
       setErrors((prev) => ({ ...prev, [token]: describeFigureError(e) }))
     } finally {
@@ -103,20 +97,39 @@ export default function QuestionFigurePanel({
 
   return (
     <section className="rounded-spirit-card border border-amber-300 bg-amber-50/60 p-4">
-      <h3 className="text-sm font-bold text-black-900">
-        待補圖片（{tokens.length}）
-      </h3>
-      <p className="mt-1 text-xs text-black-700">
-        AI 無法轉錄題目中的圖表，先留下佔位。請自行從原卷截圖（Win+Shift+S）後依序上傳，上傳完會自動把
-        JSON 裡的佔位換成網址。補完才能送出。
-      </p>
+      <h3 className="text-sm font-bold text-black-900">題目圖片（{slots.length}）</h3>
+      <p className="mt-1 text-xs text-black-700">{hint}</p>
 
       <ul className="mt-3 space-y-2">
-        {tokens.map((token) => (
-          <li key={token} className="flex flex-wrap items-center gap-3">
-            <code className="rounded bg-white/70 px-2 py-1 font-mono text-xs text-black-800">
-              {token}
-            </code>
+        {slots.map((slot) => (
+          <li key={slot.token} className="flex flex-wrap items-center gap-3">
+            <span
+              className={`rounded px-1.5 py-0.5 text-xs ${
+                slot.filled
+                  ? 'bg-white/70 text-black-500'
+                  : 'bg-amber-200/70 font-medium text-black-800'
+              }`}
+            >
+              {slot.filled ? '已上傳' : '待補'}
+            </span>
+            {slot.filled ? (
+              // The URL, not the markup around it: the <img> tag is in the
+              // content field above and this row only identifies which
+              // figure is which. Opens so the admin can check they are
+              // replacing the one they meant.
+              <a
+                href={slot.token}
+                target="_blank"
+                rel="noreferrer"
+                className="max-w-[22rem] truncate font-mono text-xs text-blue-700 underline"
+              >
+                {slot.token}
+              </a>
+            ) : (
+              <code className="rounded bg-white/70 px-2 py-1 font-mono text-xs text-black-800">
+                {slot.token}
+              </code>
+            )}
             <input
               type="file"
               accept={ACCEPTED_MIME_TYPES.join(',')}
@@ -126,12 +139,14 @@ export default function QuestionFigurePanel({
                 // Cleared so picking the same file again after an error
                 // still fires a change event.
                 e.target.value = ''
-                void handlePick(token, file)
+                void handlePick(slot.token, file)
               }}
               className="text-xs text-black-700 file:mr-2 file:rounded-md file:border file:border-brown-300 file:bg-white file:px-3 file:py-1 file:text-xs file:text-black-700 disabled:opacity-50"
             />
-            {busyToken === token && <span className="text-xs text-black-500">上傳中…</span>}
-            {errors[token] && <span className="text-xs text-red-600">{errors[token]}</span>}
+            {busyToken === slot.token && <span className="text-xs text-black-500">上傳中…</span>}
+            {errors[slot.token] && (
+              <span className="text-xs text-red-600">{errors[slot.token]}</span>
+            )}
           </li>
         ))}
       </ul>

@@ -4,7 +4,7 @@ import type { CategoryKind } from '@/types/api'
 
 const kinds: CategoryKind[] = [
   { code: 'admission', name: '入學考試', sortOrder: 1 },
-  { code: 'national', name: '國家考試', sortOrder: 2 },
+  { code: 'national', name: '公職考試', sortOrder: 2 },
   { code: 'license', name: '專技證照', sortOrder: 3 },
 ]
 

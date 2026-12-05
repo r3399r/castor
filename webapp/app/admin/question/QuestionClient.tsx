@@ -4,6 +4,8 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { apiDelete, apiFetch, apiPut, LIMIT } from '@/lib/api'
 import MathJaxArea from '@/components/MathJaxArea'
 import MultiSelectField from '@/components/MultiSelectField'
+import QuestionFigurePanel from '@/components/QuestionFigurePanel'
+import { hasFigurePlaceholder } from '@/lib/questionFigure'
 import Pagination from '@/components/Pagination'
 import { ErrorState, LoadingState, Modal, PageHeader, TableFrame } from '@/components/ui'
 import SortableTh, { type SortDirection } from '@/components/SortableTh'
@@ -183,6 +185,198 @@ function FilterSelect({
 
 const QUESTION_TYPES = ['GROUP', 'SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL', 'CLOZE']
 
+// The parent's list minus the two a sub-question cannot be: GROUP, since
+// a 題組 does not nest, and CLOZE. Both are absent from
+// childQuestionSchema's enum in backend_new/src/routes/question.ts, which
+// is what the save is validated against -- offering a type it rejects
+// would be a 400 the admin only sees after filling the form in.
+const CHILD_QUESTION_TYPES = QUESTION_TYPES.filter((t) => t !== 'GROUP' && t !== 'CLOZE')
+
+/**
+ * One sub-question's fields as the form holds them.
+ *
+ * Numbers kept as strings, like the parent's own difficulty field above:
+ * that is what an input gives back, and a half-cleared field has to be
+ * representable -- `Number('')` is 0, which would quietly save difficulty
+ * 0 and sortOrder 0 for a field the admin had merely emptied.
+ */
+type EditableChild = {
+  id: number
+  type: string
+  sortOrder: string
+  content: string
+  options: string
+  answer: string
+  difficulty: string
+  conceptIds: string[]
+}
+
+/**
+ * Whether a sub-question is ready to send.
+ *
+ * These are `childQuestionSchema`'s own `min(1)` and range checks, stated
+ * here so an incomplete child disables the save instead of failing it:
+ * the backend answers one 400 for the whole group and the admin would
+ * have to guess which child it meant. `conceptIds` is absent on purpose
+ * -- it is optional there, and a child with none shows the 題組's.
+ */
+const childIsComplete = (child: EditableChild) =>
+  !hasFigurePlaceholder(child.content) &&
+  child.content.trim() !== '' &&
+  child.options.trim() !== '' &&
+  child.answer.trim() !== '' &&
+  child.sortOrder.trim() !== '' &&
+  Number(child.sortOrder) >= 0 &&
+  Number(child.difficulty) >= 1 &&
+  Number(child.difficulty) <= 10
+
+/**
+ * One sub-question's editor, inside the 題組 row's form.
+ *
+ * Its own component because the parent's form is long already, and
+ * because every field in here is the child's own: a 題組's children carry
+ * separate type, content, options, answer, difficulty and concepts, and
+ * only the exam and the tags belong to the parent alone. The 瀏覽 modal
+ * displays all of this; until now nothing could change it.
+ */
+function ChildEditor({
+  index,
+  child,
+  subject,
+  onChange,
+}: {
+  index: number
+  child: EditableChild
+  subject: SubjectDetail
+  onChange: (next: EditableChild) => void
+}) {
+  const field =
+    'rounded-md border border-brown-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-700'
+  return (
+    <div className="space-y-3 rounded-lg border border-brown-300 bg-beige-100/60 p-3">
+      <div className="flex items-center justify-between">
+        <p className="text-sm font-bold text-black-700">子題 {index + 1}</p>
+        <span className="text-xs text-black-300">#{child.id}</span>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="flex flex-col gap-1">
+          <label className="text-xs font-medium text-black-700">題型</label>
+          <select
+            value={child.type}
+            onChange={(e) => onChange({ ...child, type: e.target.value })}
+            className={field}
+          >
+            {CHILD_QUESTION_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex flex-col gap-1">
+          {/* The order the children are rendered in, which is also the
+              order they are answered in. */}
+          <label className="text-xs font-medium text-black-700">排序 (sortOrder)</label>
+          <input
+            type="number"
+            min={0}
+            value={child.sortOrder}
+            onChange={(e) => onChange({ ...child, sortOrder: e.target.value })}
+            className={field}
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs font-medium text-black-700">初始難度 (1-10)</label>
+          <input
+            type="number"
+            min={1}
+            max={10}
+            value={child.difficulty}
+            onChange={(e) => onChange({ ...child, difficulty: e.target.value })}
+            className={field}
+          />
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <label className="text-xs font-medium text-black-700">內容 (content)</label>
+        <textarea
+          value={child.content}
+          onChange={(e) => onChange({ ...child, content: e.target.value })}
+          className="h-24 w-full rounded-lg border border-brown-300 p-3 font-mono text-sm"
+        />
+      </div>
+
+      <div>
+        {/* The same reason the parent's content has one: this is HTML with
+            MathJax in it, and the markup is not readable as the answer to
+            "did that formula come out right". */}
+        <p className="mb-1 text-xs font-medium text-black-700">預覽</p>
+        <div className="min-h-[48px] rounded-lg border border-brown-300 bg-white p-3">
+          {child.content ? (
+            <MathJax dynamic>
+              <div
+                dangerouslySetInnerHTML={{ __html: child.content }}
+                className="prose prose-sm max-w-none"
+              />
+            </MathJax>
+          ) : (
+            <p className="text-sm text-black-200">尚無內容可預覽</p>
+          )}
+        </div>
+      </div>
+
+      <QuestionFigurePanel
+        text={child.content}
+        onReplace={(content) => onChange({ ...child, content })}
+        hint="要換圖就重新選檔案；要新增一張圖，先在上方內容裡寫 img-placeholder-1（連同 src 的 https:// 一起），這裡就會出現待補的上傳欄位。每次上傳都是新網址，舊圖不會被覆蓋。"
+      />
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="flex flex-col gap-1">
+          <label className="text-xs font-medium text-black-700">選項 (options)</label>
+          <input
+            value={child.options}
+            onChange={(e) => onChange({ ...child, options: e.target.value })}
+            className={field}
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs font-medium text-black-700">答案 (answer)</label>
+          <input
+            value={child.answer}
+            onChange={(e) => onChange({ ...child, answer: e.target.value })}
+            className={field}
+          />
+        </div>
+      </div>
+
+      <MultiSelectField
+        label="觀念（可不選，留空則沿用題組的）"
+        options={subject.conceptGroups.map((group) => ({
+          groupLabel: group.name,
+          options: group.concepts.map((concept) => ({
+            value: String(concept.id),
+            label: concept.name,
+          })),
+        }))}
+        value={child.conceptIds}
+        onChange={(conceptIds) => onChange({ ...child, conceptIds })}
+      />
+
+      {!childIsComplete(child) && (
+        <p className="text-xs text-red-600">
+          {hasFigurePlaceholder(child.content)
+            ? '圖片佔位還沒補完'
+            : '內容、選項、答案不可空白，排序需 ≥ 0，難度需在 1-10 之間'}
+        </p>
+      )}
+    </div>
+  )
+}
+
+
 // The filter dropdowns want every category and subject in one go, not a
 // page of them -- both lists are small enough that paging them would only
 // hide options. High enough to be effectively "all", and the backend caps
@@ -360,6 +554,10 @@ export default function QuestionClient() {
   const [editExamId, setEditExamId] = useState('')
   const [editTagIds, setEditTagIds] = useState<string[]>([])
   const [editConceptIds, setEditConceptIds] = useState<string[]>([])
+  // [] for a standalone question, and for a 題組 it is every child it has:
+  // the group's structure is not editable here (no adding or removing),
+  // which is what the 題型 field already says.
+  const [editChildren, setEditChildren] = useState<EditableChild[]>([])
   const [savingId, setSavingId] = useState<number | null>(null)
   const [editError, setEditError] = useState<string | null>(null)
 
@@ -484,6 +682,24 @@ export default function QuestionClient() {
       setEditExamId(detail.examId ? String(detail.examId) : '')
       setEditTagIds(detail.tagIds.map(String))
       setEditConceptIds(detail.conceptIds.map(String))
+      setEditChildren(
+        detail.children.map((child) => ({
+          id: child.id,
+          type: child.type,
+          // Nullable in the column, and null is how every child authored
+          // before sortOrder was sent looks. 0 rather than '' so the field
+          // is valid as loaded -- the admin should not have to fill in a
+          // number they never set to save a content fix.
+          sortOrder: String(child.sortOrder ?? 0),
+          content: child.content ?? '',
+          options: child.options ?? '',
+          answer: child.answer ?? '',
+          difficulty: String(child.difficulty),
+          // The detail read sends each child's concepts resolved to names;
+          // only their ids go back.
+          conceptIds: child.concept.map((concept) => String(concept.id)),
+        }))
+      )
     } catch {
       alert('無法載入題目資料，請稍後再試。')
     } finally {
@@ -495,10 +711,13 @@ export default function QuestionClient() {
     setEditingId(null)
     setEditSubject(null)
     setEditError(null)
+    setEditChildren([])
   }
 
   const handleSave = async (row: QuestionRow) => {
     if (!editExamId || editConceptIds.length === 0) return
+    if (hasFigurePlaceholder(editContent)) return
+    if (editChildren.some((child) => !childIsComplete(child))) return
 
     setSavingId(row.id)
     setEditError(null)
@@ -515,8 +734,27 @@ export default function QuestionClient() {
       await apiPut(`question/${row.id}/concept`, {
         conceptIds: editConceptIds.map(Number),
       })
+      // After the parent's concepts, never before. That call *replaces*
+      // the 題組's set while the child route only ever *adds* to it, so
+      // the other order would let the replace drop what a child had just
+      // contributed. It also means a concept removed from the 觀念 field
+      // above while a child still names it comes back -- correctly: the
+      // parent is required to stay a superset of its children, or the
+      // group stops being served for that concept.
+      for (const child of editChildren) {
+        await apiPut(`question/${row.id}/child/${child.id}`, {
+          type: child.type,
+          sortOrder: Number(child.sortOrder),
+          content: child.content,
+          options: child.options,
+          answer: child.answer,
+          difficulty: Number(child.difficulty),
+          conceptIds: child.conceptIds.map(Number),
+        })
+      }
       setEditingId(null)
       setEditSubject(null)
+      setEditChildren([])
       await load(page, sortColumn, sortDirection)
     } catch {
       setEditError('更新失敗，請確認欄位是否正確。')
@@ -718,7 +956,7 @@ export default function QuestionClient() {
                             <label className="text-sm font-medium text-black-700">題型</label>
                             {row.childCount > 0 ? (
                               <span className="rounded-md border border-brown-300 bg-beige-100 px-3 py-2 text-sm text-black-500">
-                                GROUP（題組結構不可變更）
+                                GROUP（子題數量不可變更，內容請見下方）
                               </span>
                             ) : (
                               <select
@@ -777,6 +1015,12 @@ export default function QuestionClient() {
                           </div>
                         </div>
 
+                        <QuestionFigurePanel
+                          text={editContent}
+                          onReplace={setEditContent}
+                          hint="要換圖就重新選檔案；要新增一張圖，先在上方內容裡寫 img-placeholder-1（連同 src 的 https:// 一起），這裡就會出現待補的上傳欄位。每次上傳都是新網址，舊圖不會被覆蓋，已發佈的貼文也因此會重新發佈。"
+                        />
+
                         <div className="grid gap-3 sm:grid-cols-3">
                           <div className="flex flex-col gap-1">
                             <label className="text-sm font-medium text-black-700">選項 (options)</label>
@@ -834,16 +1078,46 @@ export default function QuestionClient() {
                           onChange={setEditConceptIds}
                         />
 
+                        {editChildren.length > 0 && (
+                          <div className="space-y-3 border-t border-brown-300 pt-3">
+                            <p className="text-sm font-bold text-black-700">
+                              子題（{editChildren.length}）
+                            </p>
+                            {editChildren.map((child, i) => (
+                              <ChildEditor
+                                key={child.id}
+                                index={i}
+                                child={child}
+                                subject={editSubject}
+                                onChange={(next) =>
+                                  setEditChildren((children) =>
+                                    children.map((c) => (c.id === next.id ? next : c))
+                                  )
+                                }
+                              />
+                            ))}
+                          </div>
+                        )}
+
                         {editError && <p className="text-sm text-red-600">{editError}</p>}
                         {editConceptIds.length === 0 && (
                           <p className="text-sm text-red-600">請至少選擇一個觀念</p>
+                        )}
+                        {hasFigurePlaceholder(editContent) && (
+                          <p className="text-sm text-red-600">圖片佔位還沒補完</p>
                         )}
                         {!editExamId && <p className="text-sm text-red-600">請選擇試卷</p>}
 
                         <div className="flex gap-2">
                           <button
                             onClick={() => handleSave(row)}
-                            disabled={savingId === row.id || !editExamId || editConceptIds.length === 0}
+                            disabled={
+                              savingId === row.id ||
+                              !editExamId ||
+                              editConceptIds.length === 0 ||
+                              hasFigurePlaceholder(editContent) ||
+                              editChildren.some((child) => !childIsComplete(child))
+                            }
                             className="rounded-md bg-blue-700 px-4 py-2 text-sm font-bold text-white transition hover:bg-spirit-forest disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {savingId === row.id ? '儲存中…' : '儲存'}

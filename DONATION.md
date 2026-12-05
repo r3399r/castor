@@ -307,15 +307,18 @@ promisedAmount   = confirmedAmount + pendingAmount
 用印與承辦資訊），要公開那個之前先問一聲比較穩。**這一題是使用者自己決定，不要自行代為判斷。**
 
 **③ ~~`db/script/v1.1.0/` 這個資料夾名稱~~** ✅ 已解決
-2026-11-09 搬進 `db/script/v1.0.0/`，`v1.1.0` 資料夾移除。那支 `ALTER` 腳本一併刪掉——
+2026-11-09 搬進當時的 `db/script/v1.0.0/`，`v1.1.0` 資料夾移除。那支 `ALTER` 腳本一併刪掉——
 它只對「在捐款功能之前就存在的資料庫」有意義，而那個資料庫只有一個（正式庫），已經跑過了。
+2026-12-05 隨 2.0.0 發布，那個資料夾又整個改名成 `db/script/v2.0.0/`（見 `AGENTS.md` 的 Database 一節）。
+注意「刪掉已跑過的 `ALTER`」這個做法在 2.0.0 之後**不再適用**：現在正式庫有真實使用者，
+`ALTER` 腳本要留在 repo 裡並寫成可重複執行，否則下一個人無從判斷某個環境跑過沒跑過。
 
 **④ 金額已定為 NT$100（2026-11-20 改，原暫定 NT$1,000）**
 前端已經不再寫死任何金額：`SupportNote` 和選擇流程都從 API 讀，紀錄頁一律印凍結值。所以調整 `DONATION_AMOUNT` 不需要改前端。總積分與訂閱價的連動見 `POINTS.md`。
 
 調整的成本，兩個方向差很多，而且**程式成本完全相同**（就是 `DONATION_AMOUNT` 那一行；沒有 migration、沒有 backfill、沒有要重算的儲存聚合值，`openapi.json` 也不含這個值所以 CI 不會響）：
 
-- **調降**：財務約束放鬆，不用碰總積分。代價是承諾問題 —— 已確認的筆數因為 `amount` 凍結而不受影響，但**已養滿卻還沒選組織**的人會看到金額變少（`/api/info/donation` 的 `pendingAmount = pendingCount × DONATION_AMOUNT` 是全頁唯一按當下費率計的數字）。這個代價與「改的那一刻有多少人處在該狀態」成正比，**上線前是零**。
+- **調降**：財務約束放鬆，不用碰總積分。代價是承諾問題 —— 已確認的筆數因為 `amount` 凍結而不受影響，但**已養滿卻還沒選組織**的人會看到金額變少（`/api/info/donation` 的 `pendingAmount = pendingCount × DONATION_AMOUNT` 是全頁唯一按當下費率計的數字）。這個代價與「改的那一刻有多少人處在該狀態」成正比，**上線前是零**。**2.0.0 已於 2026-12-05 發布，所以這個代價不再是零**：要改金額就得先跑下面「改金額前的兩條檢查」的條件二，把被影響的人數數出來。
 - **調升**：財務約束收緊，必須擴大分母（訂閱價／人數／撥款比例）。**不可以用調升總積分來付** —— 2026-11-20 已排除，理由見 `POINTS.md`「一個不對稱性」：它會無聲卡住在養的精靈，並讓 LV5 的捐款資格跨使用者不一致，兩者都沒有補救機制。
 
 **混價批次：純顯示問題，而且避得開**
@@ -339,7 +342,7 @@ SELECT (SELECT COUNT(*) FROM castor.user_guardian WHERE level = 5) -- MAX_LEVEL
      - (SELECT COUNT(*) FROM castor.donation) AS pending;
 ```
 
-條件一排得出來。條件二那群人**根本沒有 `donation` 列**，清撥款碰不到他們，而且精靈會持續有人養滿，窗口不會停在零 —— 那才是上線後調金額的真成本，而它不是 UI 問題，是說出口的承諾變了。兩個條件同時為零，只在**上線前**保證存在。
+條件一排得出來。條件二那群人**根本沒有 `donation` 列**，清撥款碰不到他們，而且精靈會持續有人養滿，窗口不會停在零 —— 那才是上線後調金額的真成本，而它不是 UI 問題，是說出口的承諾變了。兩個條件同時為零，只在**上線前**保證存在。**而 2.0.0 已於 2026-12-05 發布，那個保證已經沒了。**上面兩支 SQL 現在是改金額前必跑的檢查，不是「理論上測一下」；條件一仍然清得掉，條件二只能挑它數字最小的時候動手，並承擔那幾人的承諾被改。
 
 費率歷史永遠查得回來，不需要額外的表：
 
@@ -365,14 +368,14 @@ mysql ... < db/table/charity_organization.sql
 mysql ... < db/table/charity_organization_category.sql
 mysql ... < db/table/donation_batch.sql
 mysql ... < db/table/donation_batch_evidence.sql
-mysql ... < db/script/v1.0.0/insert_charity_category.sql
+mysql ... < db/script/v2.0.0/insert_charity_category.sql
 mysql ... < db/table/donation.sql
 ```
 
 **順序有意義**：`charity_category` 要最先（`guardian` 的外鍵指向它），`donation.sql` 要最後（它的外鍵也指向 `charity_category`）。
 
 這一節假設環境裡已經有 guardian 資料列（正式庫就是這樣）。**如果是一個連 guardian 都還空著的新環境**，
-`insert_charity_category.sql` 還要排在 `db/script/v1.0.0/insert_guardian.sql` 之前——
+`insert_charity_category.sql` 還要排在 `db/script/v2.0.0/insert_guardian.sql` 之前——
 每顆蛋的 `category_id` 是用子查詢去對 `charity_category.code` 取的。順序顛倒不會報錯：
 子查詢會回 NULL，而 NULL 的語意是「可任選公益類別」，七顆蛋會全部變成 VIP。
 
@@ -412,8 +415,8 @@ mysql ... < db/table/donation.sql
 | `db/table/donation_batch.sql` | 新增 |
 | `db/table/donation_batch_evidence.sql` | 新增 |
 | `db/table/donation.sql` | 新增 |
-| `db/script/v1.0.0/insert_charity_category.sql` | 新增，七個類別的 seed。原本結尾還有一條依 code 回填 `guardian.category_id` 的 UPDATE，2026-11-16 隨 seed 順序反轉移除 |
-| `db/script/v1.0.0/insert_guardian.sql` | `category_id` 改成在 INSERT 裡用子查詢對 `charity_category.code` 取，不再靠回填 |
+| `db/script/v2.0.0/insert_charity_category.sql` | 新增，七個類別的 seed。原本結尾還有一條依 code 回填 `guardian.category_id` 的 UPDATE，2026-11-16 隨 seed 順序反轉移除 |
+| `db/script/v2.0.0/insert_guardian.sql` | `category_id` 改成在 INSERT 裡用子查詢對 `charity_category.code` 取，不再靠回填 |
 | `db/table/guardian.sql` | 加 `category_id`（取代原本的 `unrestricted_category`） |
 | `backend_new/src/db/schema.ts` | 加六張表 ＋ `guardian.categoryId` |
 | `backend_new/src/lib/guardianLevel.ts` | 新增。`LEVEL_XP_THRESHOLDS` / `MAX_LEVEL` 從 `routes/guardian.ts` 搬出來共用——捐款要判斷滿級，而 `MAX_LEVEL` 絕不能有兩份 |

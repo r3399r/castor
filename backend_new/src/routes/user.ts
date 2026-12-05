@@ -232,7 +232,7 @@ const listDoc = describeRoute({
 const syncDoc = describeRoute({
   summary: 'Find or create the caller from their Firebase identity',
   description:
-    "Called on every sign-in; the only thing that ever creates a user row, which is why it is the one route here not behind requireUser. Returns 201 when it created the row. Only lastLoginAt is refreshed for a returning user -- a changed name or avatar on the Firebase side is not written back. The caller's subscription comes with it so sign-in needs one authenticated request rather than two.",
+    "Called on every sign-in; the only thing that ever creates a user row, which is why it is the one route here not behind requireUser. Returns 201 when it created the row. For a returning user lastLoginAt and avatar are refreshed from the verified identity; a changed name or email on the Firebase side is not written back (name is self-editable through PUT /user/me, so syncing it would undo the user's own edit). The caller's subscription comes with it so sign-in needs one authenticated request rather than two.",
   tags: ['user'],
   responses: {
     200: {
@@ -419,10 +419,14 @@ export const user = new Hono<UserEnv>()
       paginate: genPagination(total, limit, offset),
     } satisfies z.infer<typeof getUserListResponseSchema>);
   })
-  // Find-or-create by firebase_uid, called on every sign-in. Only
-  // lastLoginAt is refreshed for a returning user -- matching the legacy
-  // version, a changed name/email/avatar on the Firebase side doesn't
-  // get written back here.
+  // Find-or-create by firebase_uid, called on every sign-in. For a
+  // returning user, lastLoginAt and avatar are refreshed; a changed
+  // name or email on the Firebase side is not written back. Until
+  // 2026-12-05 avatar was not either -- matching the legacy version --
+  // which froze it at the value first sign-in happened to see, so the
+  // navbar (Firebase's live photoURL) and /user (this column) showed
+  // the same person two different pictures, and the stale Google URL
+  // eventually stops serving and renders as a broken image.
   // Carries the caller's subscription status as well as their row.
   // Sync is what every client calls on sign-in, so folding the status in
   // here saves a second authenticated round trip before the UI can
@@ -438,7 +442,17 @@ export const user = new Hono<UserEnv>()
     const [existing] = await db.select().from(userTable).where(eq(userTable.firebaseUid, identity.uid));
 
     if (existing) {
-      await db.update(userTable).set({ lastLoginAt: now, updatedAt: now }).where(eq(userTable.id, existing.id));
+      // avatar is refreshed from the identity on every sign-in; name and
+      // email are not. The asymmetry is deliberate: name is self-editable
+      // through PUT /user/me, so writing the Firebase value back here
+      // would silently undo the user's own edit at their next sign-in.
+      // `picture` is null when the token carries no claim, and that null
+      // is written: sign-in is Google-only, so no claim means the user
+      // removed their photo rather than that the provider withheld it.
+      await db
+        .update(userTable)
+        .set({ avatar: identity.picture, lastLoginAt: now, updatedAt: now })
+        .where(eq(userTable.id, existing.id));
       const [updated] = await db.select().from(userTable).where(eq(userTable.id, existing.id));
       // Both, in one round trip: `active` is the billing state and
       // `entitled` is whether paid features are on, and they differ for

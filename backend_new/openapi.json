@@ -5304,7 +5304,7 @@
       "post": {
         "operationId": "postApiUserSync",
         "summary": "Find or create the caller from their Firebase identity",
-        "description": "Called on every sign-in; the only thing that ever creates a user row, which is why it is the one route here not behind requireUser. Returns 201 when it created the row. Only lastLoginAt is refreshed for a returning user -- a changed name or avatar on the Firebase side is not written back. The caller's subscription comes with it so sign-in needs one authenticated request rather than two.",
+        "description": "Called on every sign-in; the only thing that ever creates a user row, which is why it is the one route here not behind requireUser. Returns 201 when it created the row. For a returning user lastLoginAt and avatar are refreshed from the verified identity; a changed name or email on the Firebase side is not written back (name is self-editable through PUT /user/me, so syncing it would undo the user's own edit). The caller's subscription comes with it so sign-in needs one authenticated request rather than two.",
         "tags": [
           "user"
         ],
@@ -6687,7 +6687,7 @@
       "post": {
         "operationId": "postApiQuestionImage",
         "summary": "Draft questions from a screenshot",
-        "description": "Admin only, and **nothing is written** -- which is why it answers 200 with no ids: the same screenshot can be re-run as many times as it takes to get a usable draft, and a human reviews and edits the result before POSTing it to /api/question. Still an array, because a 題組 plus its children is one element.",
+        "description": "Admin only, and **nothing is written** -- which is why it answers 200 with no ids: the same screenshot can be re-run as many times as it takes to get a usable draft, and a human reviews and edits the result before POSTing it to /api/question. An array of any length: one screenshot may hold several questions, several crops may hold one, and a 題組 plus its children is a single element either way.",
         "tags": [
           "question"
         ],
@@ -6728,6 +6728,13 @@
                               "type": "integer"
                             },
                             "description": "Ids the model invented are dropped, not rejected -- the admin re-picks anyway"
+                          },
+                          "tagIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "integer"
+                            },
+                            "description": "Same allowlist as conceptIds, but absent rather than [] when nothing was picked -- tags are optional end to end, and the preview page reads an absent field as \"keep whatever the admin picked\""
                           },
                           "childQuestions": {
                             "type": "array",
@@ -6798,6 +6805,58 @@
             "description": "The model answered with something that is not JSON (AI_INVALID_JSON) or does not match the expected question shape (AI_INVALID_SHAPE)"
           }
         }
+      }
+    },
+    "/api/question/{id}/child/{childId}": {
+      "put": {
+        "operationId": "putApiQuestionByIdChildByChildId",
+        "summary": "Update one sub-question of a 題組",
+        "description": "Admin only, and the only way to edit a child: `PUT /:id` refuses one. The body is the same shape creation takes for a child, so the admin form round-trips it. No exam and no tags -- a child has neither -- and `conceptIds` replaces the child's own links while only ever *adding* to its parent's: see the handler on why a removal there is the parent's own endpoint to make.",
+        "tags": [
+          "question"
+        ],
+        "responses": {
+          "200": {
+            "description": "The sub-question as saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionRow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A malformed body, an img-placeholder left in the content, or a concept outside the subject"
+          },
+          "401": {
+            "description": "No valid identity"
+          },
+          "403": {
+            "description": "Not an admin"
+          },
+          "404": {
+            "description": "No such question, or it is not a child of that one"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "childId",
+            "required": true
+          }
+        ]
       }
     },
     "/api/question/{id}/tag": {

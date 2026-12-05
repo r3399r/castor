@@ -114,6 +114,31 @@ const putQuestion = (id: number | string, body: unknown) =>
 const deleteQuestion = (id: number | string) =>
   app.request(`/api/question/${id}`, { method: 'DELETE' });
 
+// seedFixture gives one concept; a 題組's per-child concepts need three,
+// to tell the parent's own apart from the ones only a child names. Shared
+// by that block and by PUT /:id/child/:childId's.
+const seedThreeConcepts = async (subjectId: number) => {
+  const db = getDb();
+  const [{ insertId: groupId }] = await db
+    .insert(conceptGroupTable)
+    .values({ name: 'child concept group', subjectId, createdAt: new Date() });
+  const ids: number[] = [];
+  for (const name of ['concept a', 'concept b', 'concept c']) {
+    const [{ insertId }] = await db
+      .insert(conceptTable)
+      .values({ name, conceptGroupId: groupId, createdAt: new Date() });
+    ids.push(insertId);
+  }
+  return ids as [number, number, number];
+};
+
+const putQuestionChild = (id: number | string, childId: number | string, body: unknown) =>
+  app.request(`/api/question/${id}/child/${childId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
 // 1x1 transparent PNG -- the route never decodes it (that's the model's
 // job), it just has to survive base64 validation.
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGMAAQAABQAB';
@@ -461,23 +486,6 @@ describe('question routes', () => {
   });
 
   describe("a 題組's per-child concepts", () => {
-    // seedFixture gives one concept; these need three to tell the
-    // parent's own apart from the ones only a child names.
-    const seedThreeConcepts = async (subjectId: number) => {
-      const db = getDb();
-      const [{ insertId: groupId }] = await db
-        .insert(conceptGroupTable)
-        .values({ name: 'child concept group', subjectId, createdAt: new Date() });
-      const ids: number[] = [];
-      for (const name of ['concept a', 'concept b', 'concept c']) {
-        const [{ insertId }] = await db
-          .insert(conceptTable)
-          .values({ name, conceptGroupId: groupId, createdAt: new Date() });
-        ids.push(insertId);
-      }
-      return ids as [number, number, number];
-    };
-
     const createGroup = async (
       subjectId: number,
       examId: number,
@@ -1598,6 +1606,307 @@ describe('question routes', () => {
       });
       expect(res.status).toBe(400);
     });
+
+    it('refuses a sub-question, naming the route that takes one', async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const res = await postQuestions({
+        subjectId,
+        examId,
+        questions: [
+          {
+            type: 'GROUP',
+            content: 'stem',
+            difficulty: 5,
+            conceptIds: [conceptId],
+            childQuestions: [
+              {
+                type: 'SINGLE',
+                sortOrder: 0,
+                content: 'child',
+                options: 'A|B',
+                answer: 'A',
+                difficulty: 5,
+              },
+            ],
+          },
+        ],
+      });
+      const [[parent, child]] = (await res.json()) as QuestionDto[][];
+
+      // The body has a required examId and a child holds no exam link, so
+      // accepting this would write one createOneQuestion never writes and
+      // nothing reads.
+      const put = await putQuestion(child.id, {
+        type: 'SINGLE',
+        content: 'edited',
+        difficulty: 5,
+        examId,
+      });
+      expect(put.status).toBe(400);
+      expect(((await put.json()) as { message: string }).message).toContain(
+        `/api/question/${parent.id}/child/${child.id}`
+      );
+
+      const db = getDb();
+      const examLinks = await db
+        .select()
+        .from(questionExamTable)
+        .where(eq(questionExamTable.questionId, child.id));
+      expect(examLinks).toHaveLength(0);
+    });
+  });
+
+  describe('PUT /:id/child/:childId', () => {
+    const createGroupWithChild = async (
+      subjectId: number,
+      examId: number,
+      conceptIds: number[],
+      childConceptIds?: number[]
+    ) => {
+      const res = await postQuestions({
+        subjectId,
+        examId,
+        questions: [
+          {
+            type: 'GROUP',
+            content: 'shared stem',
+            difficulty: 5,
+            conceptIds,
+            childQuestions: [
+              {
+                type: 'SINGLE',
+                sortOrder: 0,
+                content: 'child one',
+                options: 'A|B',
+                answer: 'A',
+                difficulty: 3,
+                ...(childConceptIds === undefined ? {} : { conceptIds: childConceptIds }),
+              },
+            ],
+          },
+        ],
+      });
+      const [[parent, child]] = (await res.json()) as QuestionDto[][];
+      return { parent, child };
+    };
+
+    const conceptIdsOf = async (questionId: number) => {
+      const rows = await getDb()
+        .select({ conceptId: questionConceptTable.conceptId })
+        .from(questionConceptTable)
+        .where(eq(questionConceptTable.questionId, questionId));
+      return rows.map((r) => r.conceptId).sort((a, b) => a - b);
+    };
+
+    it("updates the sub-question's own fields", async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const { child } = await createGroupWithChild(subjectId, examId, [conceptId]);
+
+      const res = await putQuestionChild(child.parentId!, child.id, {
+        type: 'MULTIPLE',
+        sortOrder: 2,
+        content: 'edited child',
+        options: 'A|B|C',
+        answer: 'OXO',
+        difficulty: 9,
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        id: child.id,
+        parentId: child.parentId,
+        type: 'MULTIPLE',
+        sortOrder: 2,
+        content: 'edited child',
+        options: 'A|B|C',
+        answer: 'OXO',
+        difficulty: 9,
+        // The seeded prior moved; the drifted figure did not. Same split
+        // PUT /:id keeps.
+        adjustedDifficulty: 3,
+        isGroup: false,
+      });
+    });
+
+    it('shows the edit through the parent\'s GET /:id', async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const { parent, child } = await createGroupWithChild(subjectId, examId, [conceptId]);
+
+      await putQuestionChild(parent.id, child.id, {
+        type: 'TRUE_FALSE',
+        sortOrder: 0,
+        content: 'is it so',
+        options: 'True|False',
+        answer: 'True',
+        difficulty: 4,
+      });
+
+      const res = await getQuestion(parent.id);
+      const body = (await res.json()) as { children: { id: number; content: string }[] };
+      expect(body.children).toHaveLength(1);
+      expect(body.children[0]).toMatchObject({ id: child.id, content: 'is it so' });
+    });
+
+    it("replaces the child's own concepts", async () => {
+      const { subjectId, examId } = await seedFixture();
+      const [a, b, c] = await seedThreeConcepts(subjectId);
+      const { parent, child } = await createGroupWithChild(subjectId, examId, [a, b, c], [b]);
+
+      const res = await putQuestionChild(parent.id, child.id, {
+        type: 'SINGLE',
+        sortOrder: 0,
+        content: 'child one',
+        options: 'A|B',
+        answer: 'A',
+        difficulty: 3,
+        conceptIds: [c],
+      });
+      expect(res.status).toBe(200);
+      expect(await conceptIdsOf(child.id)).toEqual([c]);
+    });
+
+    it("adds a concept new to the group to the parent, and counts it once", async () => {
+      const { subjectId, examId } = await seedFixture();
+      const [a, b, c] = await seedThreeConcepts(subjectId);
+      // The group is created naming a only, so c reaches the parent only
+      // by way of this edit.
+      const { parent, child } = await createGroupWithChild(subjectId, examId, [a]);
+
+      await putQuestionChild(parent.id, child.id, {
+        type: 'SINGLE',
+        sortOrder: 0,
+        content: 'child one',
+        options: 'A|B',
+        answer: 'A',
+        difficulty: 3,
+        conceptIds: [c],
+      });
+
+      // Without this the group would be invisible to a c filter: every
+      // concept filter in the route resolves against parent_id IS NULL.
+      expect(await conceptIdsOf(parent.id)).toEqual([a, c].sort((x, y) => x - y));
+      const rows = await getDb()
+        .select({ id: conceptTable.id, numberOfQuestions: conceptTable.numberOfQuestions })
+        .from(conceptTable)
+        .where(inArray(conceptTable.id, [a, b, c]));
+      const countById = new Map(rows.map((r) => [r.id, r.numberOfQuestions]));
+      expect(countById.get(a)).toBe(1);
+      expect(countById.get(b)).toBe(0);
+      expect(countById.get(c)).toBe(1);
+    });
+
+    it("leaves the parent's set alone when a concept is dropped from the child", async () => {
+      const { subjectId, examId } = await seedFixture();
+      const [a, b] = await seedThreeConcepts(subjectId);
+      const { parent, child } = await createGroupWithChild(subjectId, examId, [a], [b]);
+      expect(await conceptIdsOf(parent.id)).toEqual([a, b].sort((x, y) => x - y));
+
+      await putQuestionChild(parent.id, child.id, {
+        type: 'SINGLE',
+        sortOrder: 0,
+        content: 'child one',
+        options: 'A|B',
+        answer: 'A',
+        difficulty: 3,
+        conceptIds: [],
+      });
+
+      // Additive only: the parent's rows are the merged set and nothing
+      // records which of them it named itself, so dropping b here cannot
+      // tell whether the group still wants it. PUT /:id/concept is where a
+      // removal belongs.
+      expect(await conceptIdsOf(child.id)).toEqual([]);
+      expect(await conceptIdsOf(parent.id)).toEqual([a, b].sort((x, y) => x - y));
+    });
+
+    it('404s for a child of a different parent', async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const first = await createGroupWithChild(subjectId, examId, [conceptId]);
+      const second = await createGroupWithChild(subjectId, examId, [conceptId]);
+
+      const res = await putQuestionChild(first.parent.id, second.child.id, {
+        type: 'SINGLE',
+        sortOrder: 0,
+        content: 'child one',
+        options: 'A|B',
+        answer: 'A',
+        difficulty: 3,
+      });
+      expect(res.status).toBe(404);
+    });
+
+    it('404s for a top-level question passed as a child', async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const { parent } = await createGroupWithChild(subjectId, examId, [conceptId]);
+      const standalone = await createQuestion(subjectId, examId, { conceptIds: [conceptId] });
+
+      const res = await putQuestionChild(parent.id, standalone.id, {
+        type: 'SINGLE',
+        sortOrder: 0,
+        content: 'child one',
+        options: 'A|B',
+        answer: 'A',
+        difficulty: 3,
+      });
+      expect(res.status).toBe(404);
+    });
+
+    it('rejects GROUP as a sub-question type with 400', async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const { parent, child } = await createGroupWithChild(subjectId, examId, [conceptId]);
+
+      // No nesting: childQuestionSchema's enum has neither GROUP nor
+      // CLOZE, and the update shares that schema with creation.
+      const res = await putQuestionChild(parent.id, child.id, {
+        type: 'GROUP',
+        sortOrder: 0,
+        content: 'child one',
+        options: 'A|B',
+        answer: 'A',
+        difficulty: 3,
+      });
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects a concept outside the subject with 400', async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const { parent, child } = await createGroupWithChild(subjectId, examId, [conceptId]);
+      const db = getDb();
+      const [{ insertId: otherSubjectId }] = await db
+        .insert(subjectTable)
+        .values({ name: 'unrelated subject', createdAt: new Date() });
+      const [{ insertId: otherGroupId }] = await db
+        .insert(conceptGroupTable)
+        .values({ name: 'unrelated group', subjectId: otherSubjectId, createdAt: new Date() });
+      const [{ insertId: foreignConceptId }] = await db
+        .insert(conceptTable)
+        .values({ name: 'unrelated concept', conceptGroupId: otherGroupId, createdAt: new Date() });
+
+      const res = await putQuestionChild(parent.id, child.id, {
+        type: 'SINGLE',
+        sortOrder: 0,
+        content: 'child one',
+        options: 'A|B',
+        answer: 'A',
+        difficulty: 3,
+        conceptIds: [foreignConceptId],
+      });
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects an img-placeholder left in the content with 400', async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const { parent, child } = await createGroupWithChild(subjectId, examId, [conceptId]);
+
+      const res = await putQuestionChild(parent.id, child.id, {
+        type: 'SINGLE',
+        sortOrder: 0,
+        content: '<p>img-placeholder</p>',
+        options: 'A|B',
+        answer: 'A',
+        difficulty: 3,
+      });
+      expect(res.status).toBe(400);
+    });
   });
 
   // Facebook can edit a published post's text but not its photo, so the
@@ -1710,13 +2019,17 @@ describe('question routes', () => {
       const { subjectId, examId, conceptId } = await seedFixture();
       const { parent, child } = await createPostedGroup(subjectId, examId, conceptId);
 
-      const res = await putQuestion(child.id, {
+      // Through the child route, which is the only one that takes a
+      // child: PUT /:id refuses one, since its body requires an examId a
+      // child has no link for. The staleness itself is the same call
+      // either way -- markFacebookPostStale resolves `parentId ?? id`.
+      const res = await putQuestionChild(parent.id, child.id, {
         type: 'SINGLE',
+        sortOrder: 0,
         content: 'rewritten child',
         options: 'A|B',
         answer: 'A',
         difficulty: 5,
-        examId,
       });
       expect(res.status).toBe(200);
 
@@ -2488,6 +2801,34 @@ describe('question routes', () => {
       expect(body).not.toHaveProperty('prompt');
     });
 
+    // The second list the prompt carries. Unlike the concepts it is
+    // optional, so the two cases that matter are "it is there when the
+    // subject has tags" and "the line is absent when it has none" -- an
+    // empty 標籤清單： reads to the model as a list it should have found
+    // something in.
+    it('carries the tag list of the subject, and leaves the line out when there are none', async () => {
+      const { subjectId, tagId } = await seedFixture();
+
+      const body = await (await getQuestionImagePrompt(`?subjectId=${subjectId}`)).json();
+      expect(body.userPrompt).toContain(`fixture tag=${tagId}`);
+      expect(body.userPrompt).toContain('標籤清單');
+
+      const db = getDb();
+      const [{ insertId: taglessId }] = await db
+        .insert(subjectTable)
+        .values({ name: 'tagless subject', createdAt: new Date() });
+      const [{ insertId: groupId }] = await db
+        .insert(conceptGroupTable)
+        .values({ name: 'tagless group', subjectId: taglessId, createdAt: new Date() });
+      await db
+        .insert(conceptTable)
+        .values({ name: 'tagless concept', conceptGroupId: groupId, createdAt: new Date() });
+
+      const tagless = await (await getQuestionImagePrompt(`?subjectId=${taglessId}`)).json();
+      expect(tagless.userPrompt).not.toContain('標籤清單');
+      expect(tagless.userPrompt).toContain('tagless concept=');
+    });
+
     // A prompt fetched for one image but used with several crops would
     // invite the "N crops came back as N questions" mistake.
     it('reflects imageCount and the optional note', async () => {
@@ -2599,7 +2940,13 @@ describe('question routes', () => {
       // The subject's concepts reach the model as the prompt's
       // "name=id" form, which is what it picks conceptIds out of.
       const [, prompt, images, schema] = vi.mocked(generateJsonFromImages).mock.calls[0];
-      expect(prompt).toContain('一道題目');
+      // One image does not mean one question: a screenshot of a whole page
+      // holds several, and this line is what keeps the draft from stopping
+      // after the first. The merge rule for the opposite case is asserted
+      // below, with two images, where it is what matters.
+      expect(prompt).toContain('題目截圖');
+      expect(prompt).toContain('也可能是多道');
+      expect(prompt).toContain('有幾道就回傳幾道');
       expect(prompt).toContain(`fixture concept=${conceptId}`);
       expect(prompt).toContain('fixture subject');
       expect(images).toEqual([{ mimeType: 'image/png', data: PNG_BASE64 }]);
@@ -2662,7 +3009,7 @@ describe('question routes', () => {
       expect(prompt).toContain('the answer is B');
     });
 
-    it('tells the model to merge several crops into one question', async () => {
+    it('names both readings of several images: merge the crops, split the questions', async () => {
       const { subjectId } = await seedFixture();
       vi.mocked(generateJsonFromImages).mockResolvedValue('[]');
 
@@ -2674,12 +3021,14 @@ describe('question routes', () => {
         ],
       });
 
-      // Several crops of one long question being split back into several
-      // questions is the failure that costs the admin a re-run, so the
-      // count and the merge instruction both have to reach the model.
+      // Both failures cost the admin a re-run and the count cannot tell
+      // them apart, so the line has to carry both rules: crops of one long
+      // question merged into one element, independent questions kept as
+      // several.
       const [, prompt] = vi.mocked(generateJsonFromImages).mock.calls[0];
       expect(prompt).toContain('2');
-      expect(prompt).toContain('同一道題目');
+      expect(prompt).toContain('同一道題目被切成數張時請合併為一題');
+      expect(prompt).toContain('各自獨立的題目請各自回傳一個元素');
     });
 
     it('rejects more than 3 images with 400', async () => {
@@ -2717,6 +3066,71 @@ describe('question routes', () => {
       });
       const body = (await res.json()) as { questions: { conceptIds: number[] }[] };
       expect(body.questions[0].conceptIds).toEqual([conceptId]);
+    });
+
+    // tagIds is optional end to end, which gives it three outcomes the
+    // concepts do not have: a picked tag comes back, a tag from another
+    // subject is dropped like a bad concept id, and "nothing picked" is an
+    // absent field rather than an empty array -- the preview page reads an
+    // absent field as "keep the admin's own tag picks".
+    it('returns the tags the model picked and drops ids outside the subject', async () => {
+      const { subjectId, conceptId, tagId } = await seedFixture();
+      const db = getDb();
+      const [{ insertId: otherSubjectId }] = await db
+        .insert(subjectTable)
+        .values({ name: 'other subject', createdAt: new Date() });
+      const [{ insertId: otherTagId }] = await db
+        .insert(tagTable)
+        .values({ name: 'other tag', subjectId: otherSubjectId, createdAt: new Date() });
+      vi.mocked(generateJsonFromImages).mockResolvedValue(
+        JSON.stringify([
+          {
+            type: 'SINGLE',
+            content: '<p>x</p>',
+            options: 'A|B',
+            answer: 'A',
+            difficulty: 5,
+            conceptIds: [conceptId],
+            tagIds: [tagId, otherTagId, tagId + 9999],
+          },
+        ])
+      );
+
+      const res = await postQuestionImage({
+        subjectId,
+        images: [{ mimeType: 'image/png', data: PNG_BASE64 }],
+      });
+      const body = (await res.json()) as { questions: { tagIds?: number[] }[] };
+      expect(body.questions[0].tagIds).toEqual([tagId]);
+
+      // The subject's tags reach the model the same way its concepts do.
+      const [, prompt] = vi.mocked(generateJsonFromImages).mock.calls[0];
+      expect(prompt).toContain(`fixture tag=${tagId}`);
+      expect(prompt).not.toContain('other tag=');
+    });
+
+    it('omits tagIds entirely when the model picked none', async () => {
+      const { subjectId, conceptId } = await seedFixture();
+      vi.mocked(generateJsonFromImages).mockResolvedValue(
+        JSON.stringify([
+          {
+            type: 'SINGLE',
+            content: '<p>x</p>',
+            options: 'A|B',
+            answer: 'A',
+            difficulty: 5,
+            conceptIds: [conceptId],
+            tagIds: [],
+          },
+        ])
+      );
+
+      const res = await postQuestionImage({
+        subjectId,
+        images: [{ mimeType: 'image/png', data: PNG_BASE64 }],
+      });
+      const body = (await res.json()) as { questions: Record<string, unknown>[] };
+      expect(body.questions[0]).not.toHaveProperty('tagIds');
     });
 
     it('normalizes away the null options/answer on a GROUP question', async () => {
