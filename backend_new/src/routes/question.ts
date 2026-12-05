@@ -190,10 +190,11 @@ const QUESTION_IMAGE_MIME_TYPES = [
   'application/pdf',
 ] as const;
 
-// One upload is one question, but not necessarily one image: a long
-// question is often screenshotted in two or three crops (stem, then
-// options), and the prompt tells the model to merge them. Three is enough
-// for that and far below what would trouble API Gateway's 10MB body cap,
+// One upload is neither one question nor one image: a screenshot can hold
+// several questions, and one long question is often screenshotted in two
+// or three crops (stem, then options) that the prompt tells the model to
+// merge. Three is enough for both and far below what would trouble API
+// Gateway's 10MB body cap,
 // which base64's 4/3 inflation would otherwise bring into play. Rejecting
 // oversize here turns an opaque gateway-level 413 into a normal 400.
 const MAX_QUESTION_IMAGES = 3;
@@ -274,6 +275,10 @@ const aiQuestionSchema = z.object({
   answer: z.string().nullish(),
   difficulty: z.number().int().min(1).max(10),
   conceptIds: z.array(z.number().int()).nullish(),
+  // Optional in the prompt too, and only here: question_tag is only ever
+  // written for a top-level row, so there is no child counterpart to this
+  // the way there is for conceptIds.
+  tagIds: z.array(z.number().int()).nullish(),
   childQuestions: z.array(aiChildQuestionSchema).nullish(),
 });
 
@@ -307,6 +312,7 @@ export const questionImageResponseJsonSchema = {
       answer: { type: 'string' },
       difficulty: { type: 'integer', minimum: 1, maximum: 10 },
       conceptIds: { type: 'array', items: { type: 'integer' } },
+      tagIds: { type: 'array', items: { type: 'integer' } },
       childQuestions: {
         type: 'array',
         items: {
@@ -353,7 +359,15 @@ const loadPromptInputs = async (db: Db, subjectId: number) => {
   if (concepts.length === 0)
     throw new BadRequestError(`subject ${subjectId} has no concepts to assign questions to`);
 
-  return { subject, concepts };
+  // Same round trip as the concepts and for the same two reasons, but
+  // without the guard above it: tagIds is optional, so a subject with no
+  // tags is a normal subject, and the prompt just leaves the list out.
+  const tags = await db
+    .select({ id: tagTable.id, name: tagTable.name })
+    .from(tagTable)
+    .where(eq(tagTable.subjectId, subjectId));
+
+  return { subject, concepts, tags };
 };
 
 const QUESTION_SORT_COLUMNS = {
@@ -383,10 +397,11 @@ export const questionListQuerySchema = z.object({
   tagId: z.coerce.number().int().positive().optional(),
 });
 
-// imageCount matters because the prompt says something different for a
-// multi-crop question ("these N images are one question") -- a prompt
-// fetched for 1 image and then used with 3 crops would invite exactly the
-// mistake that wording exists to prevent.
+// imageCount matters because the prompt says something different once
+// there is more than one image ("these N images are one upload: merge the
+// crops of a single question, keep independent questions apart") -- a
+// prompt fetched for 1 image and then used with 3 crops would invite
+// exactly the mistake that wording exists to prevent.
 export const questionImagePromptQuerySchema = z.object({
   subjectId: z.coerce.number().int().positive(),
   imageCount: z.coerce.number().int().positive().max(10).optional().default(1),
@@ -1021,6 +1036,12 @@ export const postQuestionImageResponseSchema = z.object({
         conceptIds: z
           .array(z.number().int())
           .describe('Ids the model invented are dropped, not rejected -- the admin re-picks anyway'),
+        tagIds: z
+          .array(z.number().int())
+          .optional()
+          .describe(
+            'Same allowlist as conceptIds, but absent rather than [] when nothing was picked -- tags are optional end to end, and the preview page reads an absent field as "keep whatever the admin picked"'
+          ),
         childQuestions: z
           .array(
             z.object({
@@ -1181,7 +1202,7 @@ const promptDoc = describeRoute({
 const imageDoc = describeRoute({
   summary: 'Draft questions from a screenshot',
   description:
-    "Admin only, and **nothing is written** -- which is why it answers 200 with no ids: the same screenshot can be re-run as many times as it takes to get a usable draft, and a human reviews and edits the result before POSTing it to /api/question. Still an array, because a 題組 plus its children is one element.",
+    "Admin only, and **nothing is written** -- which is why it answers 200 with no ids: the same screenshot can be re-run as many times as it takes to get a usable draft, and a human reviews and edits the result before POSTing it to /api/question. An array of any length: one screenshot may hold several questions, several crops may hold one, and a 題組 plus its children is a single element either way.",
   tags: ['question'],
   responses: {
     200: {
@@ -1991,8 +2012,8 @@ export const question = new Hono<UserEnv>()
     console.log(`GET /api/question/image/prompt subjectId=${subjectId} imageCount=${imageCount}`);
     const db = c.get('db');
 
-    const { subject, concepts } = await loadPromptInputs(db, subjectId);
-    const userPrompt = buildQuestionExtractPrompt(subject.name, concepts, imageCount, note);
+    const { subject, concepts, tags } = await loadPromptInputs(db, subjectId);
+    const userPrompt = buildQuestionExtractPrompt(subject.name, concepts, tags, imageCount, note);
 
     // Returned as the same two parts the API sends, not pre-joined: a GUI
     // with a system-instruction field (AI Studio) reproduces the
@@ -2008,11 +2029,13 @@ export const question = new Hono<UserEnv>()
       userPrompt,
     } satisfies z.infer<typeof getQuestionImagePromptResponseSchema>);
   })
-  // Draft-generation, not persistence: takes a screenshot of one question
-  // and hands back the array an admin then reviews (and edits) in the
-  // preview page before POSTing it to / above. Still an array, because a
-  // GROUP plus its children is one element and the result is meant to drop
-  // straight into POST /'s `questions` field. Nothing is written here,
+  // Draft-generation, not persistence: takes the screenshots of one upload
+  // -- one question or several, in one image or a few crops -- and hands
+  // back the array an admin then reviews (and edits) in the preview page
+  // before POSTing it to / above. An array because the count is not known
+  // in advance and because a GROUP plus its children is one element of it;
+  // the result is meant to drop straight into POST /'s `questions` field.
+  // Nothing is written here,
   // which is why it returns 200 with no ids rather than 201 -- the same
   // screenshot can be re-run as many times as it takes to get a usable
   // draft.
@@ -2021,11 +2044,11 @@ export const question = new Hono<UserEnv>()
     console.log(`POST /api/question/image subjectId=${subjectId} images=${images.length}`);
     const db = c.get('db');
 
-    const { subject, concepts } = await loadPromptInputs(db, subjectId);
+    const { subject, concepts, tags } = await loadPromptInputs(db, subjectId);
 
     const raw = await generateJsonFromImages(
       QUESTION_EXTRACT_INSTRUCTION,
-      buildQuestionExtractPrompt(subject.name, concepts, images.length, note),
+      buildQuestionExtractPrompt(subject.name, concepts, tags, images.length, note),
       images,
       questionImageResponseJsonSchema
     );
@@ -2055,6 +2078,17 @@ export const question = new Hono<UserEnv>()
     // flattened to undefined here so the result can be handed straight to
     // POST / as its `questions` array.
     const validConceptIds = new Set(concepts.map((concept) => concept.id));
+    // Tags go through the same allowlist, and then through one more step
+    // the concepts don't need: an empty result is dropped rather than sent
+    // as []. tagIds is optional all the way down (prompt, this response,
+    // POST /'s body), so "the model picked no tag" and "there was no tag
+    // to pick" are both just an absent field -- and the preview page reads
+    // an absent field as "leave the admin's own tag picks alone".
+    const validTagIds = new Set(tags.map((tag) => tag.id));
+    const pickTagIds = (ids: number[] | null | undefined) => {
+      const picked = (ids ?? []).filter((id) => validTagIds.has(id));
+      return picked.length > 0 ? picked : undefined;
+    };
     const questions = parsed.data.map((item) => ({
       type: item.type,
       content: item.content,
@@ -2062,6 +2096,7 @@ export const question = new Hono<UserEnv>()
       answer: item.answer ?? undefined,
       difficulty: item.difficulty,
       conceptIds: (item.conceptIds ?? []).filter((id) => validConceptIds.has(id)),
+      tagIds: pickTagIds(item.tagIds),
       // Children's ids go through the same allowlist as the parent's --
       // the model picks from one list, so a hallucination is as likely on
       // a sub-question as on the group, and an unfiltered bad id here

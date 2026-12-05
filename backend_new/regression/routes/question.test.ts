@@ -2801,6 +2801,34 @@ describe('question routes', () => {
       expect(body).not.toHaveProperty('prompt');
     });
 
+    // The second list the prompt carries. Unlike the concepts it is
+    // optional, so the two cases that matter are "it is there when the
+    // subject has tags" and "the line is absent when it has none" -- an
+    // empty 標籤清單： reads to the model as a list it should have found
+    // something in.
+    it('carries the tag list of the subject, and leaves the line out when there are none', async () => {
+      const { subjectId, tagId } = await seedFixture();
+
+      const body = await (await getQuestionImagePrompt(`?subjectId=${subjectId}`)).json();
+      expect(body.userPrompt).toContain(`fixture tag=${tagId}`);
+      expect(body.userPrompt).toContain('標籤清單');
+
+      const db = getDb();
+      const [{ insertId: taglessId }] = await db
+        .insert(subjectTable)
+        .values({ name: 'tagless subject', createdAt: new Date() });
+      const [{ insertId: groupId }] = await db
+        .insert(conceptGroupTable)
+        .values({ name: 'tagless group', subjectId: taglessId, createdAt: new Date() });
+      await db
+        .insert(conceptTable)
+        .values({ name: 'tagless concept', conceptGroupId: groupId, createdAt: new Date() });
+
+      const tagless = await (await getQuestionImagePrompt(`?subjectId=${taglessId}`)).json();
+      expect(tagless.userPrompt).not.toContain('標籤清單');
+      expect(tagless.userPrompt).toContain('tagless concept=');
+    });
+
     // A prompt fetched for one image but used with several crops would
     // invite the "N crops came back as N questions" mistake.
     it('reflects imageCount and the optional note', async () => {
@@ -2912,7 +2940,13 @@ describe('question routes', () => {
       // The subject's concepts reach the model as the prompt's
       // "name=id" form, which is what it picks conceptIds out of.
       const [, prompt, images, schema] = vi.mocked(generateJsonFromImages).mock.calls[0];
-      expect(prompt).toContain('一道題目');
+      // One image does not mean one question: a screenshot of a whole page
+      // holds several, and this line is what keeps the draft from stopping
+      // after the first. The merge rule for the opposite case is asserted
+      // below, with two images, where it is what matters.
+      expect(prompt).toContain('題目截圖');
+      expect(prompt).toContain('也可能是多道');
+      expect(prompt).toContain('有幾道就回傳幾道');
       expect(prompt).toContain(`fixture concept=${conceptId}`);
       expect(prompt).toContain('fixture subject');
       expect(images).toEqual([{ mimeType: 'image/png', data: PNG_BASE64 }]);
@@ -2975,7 +3009,7 @@ describe('question routes', () => {
       expect(prompt).toContain('the answer is B');
     });
 
-    it('tells the model to merge several crops into one question', async () => {
+    it('names both readings of several images: merge the crops, split the questions', async () => {
       const { subjectId } = await seedFixture();
       vi.mocked(generateJsonFromImages).mockResolvedValue('[]');
 
@@ -2987,12 +3021,14 @@ describe('question routes', () => {
         ],
       });
 
-      // Several crops of one long question being split back into several
-      // questions is the failure that costs the admin a re-run, so the
-      // count and the merge instruction both have to reach the model.
+      // Both failures cost the admin a re-run and the count cannot tell
+      // them apart, so the line has to carry both rules: crops of one long
+      // question merged into one element, independent questions kept as
+      // several.
       const [, prompt] = vi.mocked(generateJsonFromImages).mock.calls[0];
       expect(prompt).toContain('2');
-      expect(prompt).toContain('同一道題目');
+      expect(prompt).toContain('同一道題目被切成數張時請合併為一題');
+      expect(prompt).toContain('各自獨立的題目請各自回傳一個元素');
     });
 
     it('rejects more than 3 images with 400', async () => {
@@ -3030,6 +3066,71 @@ describe('question routes', () => {
       });
       const body = (await res.json()) as { questions: { conceptIds: number[] }[] };
       expect(body.questions[0].conceptIds).toEqual([conceptId]);
+    });
+
+    // tagIds is optional end to end, which gives it three outcomes the
+    // concepts do not have: a picked tag comes back, a tag from another
+    // subject is dropped like a bad concept id, and "nothing picked" is an
+    // absent field rather than an empty array -- the preview page reads an
+    // absent field as "keep the admin's own tag picks".
+    it('returns the tags the model picked and drops ids outside the subject', async () => {
+      const { subjectId, conceptId, tagId } = await seedFixture();
+      const db = getDb();
+      const [{ insertId: otherSubjectId }] = await db
+        .insert(subjectTable)
+        .values({ name: 'other subject', createdAt: new Date() });
+      const [{ insertId: otherTagId }] = await db
+        .insert(tagTable)
+        .values({ name: 'other tag', subjectId: otherSubjectId, createdAt: new Date() });
+      vi.mocked(generateJsonFromImages).mockResolvedValue(
+        JSON.stringify([
+          {
+            type: 'SINGLE',
+            content: '<p>x</p>',
+            options: 'A|B',
+            answer: 'A',
+            difficulty: 5,
+            conceptIds: [conceptId],
+            tagIds: [tagId, otherTagId, tagId + 9999],
+          },
+        ])
+      );
+
+      const res = await postQuestionImage({
+        subjectId,
+        images: [{ mimeType: 'image/png', data: PNG_BASE64 }],
+      });
+      const body = (await res.json()) as { questions: { tagIds?: number[] }[] };
+      expect(body.questions[0].tagIds).toEqual([tagId]);
+
+      // The subject's tags reach the model the same way its concepts do.
+      const [, prompt] = vi.mocked(generateJsonFromImages).mock.calls[0];
+      expect(prompt).toContain(`fixture tag=${tagId}`);
+      expect(prompt).not.toContain('other tag=');
+    });
+
+    it('omits tagIds entirely when the model picked none', async () => {
+      const { subjectId, conceptId } = await seedFixture();
+      vi.mocked(generateJsonFromImages).mockResolvedValue(
+        JSON.stringify([
+          {
+            type: 'SINGLE',
+            content: '<p>x</p>',
+            options: 'A|B',
+            answer: 'A',
+            difficulty: 5,
+            conceptIds: [conceptId],
+            tagIds: [],
+          },
+        ])
+      );
+
+      const res = await postQuestionImage({
+        subjectId,
+        images: [{ mimeType: 'image/png', data: PNG_BASE64 }],
+      });
+      const body = (await res.json()) as { questions: Record<string, unknown>[] };
+      expect(body.questions[0]).not.toHaveProperty('tagIds');
     });
 
     it('normalizes away the null options/answer on a GROUP question', async () => {

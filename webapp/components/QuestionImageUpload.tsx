@@ -235,8 +235,9 @@ export default function QuestionImageUpload({
    *
    * Deliberately not disabled when no file is picked: the screenshot gets
    * attached in the GUI, not here. The count is still sent when files are
-   * present, because the prompt says something different for several
-   * crops of one question.
+   * present, because the prompt says something different once there is
+   * more than one image: merge the crops of a single question, keep
+   * independent questions apart.
    */
   const handleCopyPrompt = async (part: PromptPart) => {
     if (copying !== null) return
@@ -299,8 +300,9 @@ export default function QuestionImageUpload({
     <section className="rounded-spirit-card border border-brown-300 bg-white/40 p-6">
       <h2 className="mb-1 text-lg font-bold text-black-900">上傳題目截圖（AI 辨識）</h2>
       <p className="mb-4 text-sm text-black-500">
-        上傳「一道題目」的截圖或 PDF，AI 會辨識成題目 JSON 並自動填入下方欄位。
-        同一題若分成多張截圖（例如題目與選項分開），可一次上傳最多 {MAX_IMAGES} 張，會合併為一題。
+        上傳題目截圖或 PDF，AI 會辨識成題目 JSON 並自動填入下方欄位。
+        一張圖裡有多道題目也可以，會辨識成多題；同一題若分成多張截圖（例如題目與選項分開），
+        可一次上傳最多 {MAX_IMAGES} 張，會合併為一題。
         也可以直接按 Ctrl+V 貼上剪貼簿中的截圖。
       </p>
 

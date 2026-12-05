@@ -6687,7 +6687,7 @@
       "post": {
         "operationId": "postApiQuestionImage",
         "summary": "Draft questions from a screenshot",
-        "description": "Admin only, and **nothing is written** -- which is why it answers 200 with no ids: the same screenshot can be re-run as many times as it takes to get a usable draft, and a human reviews and edits the result before POSTing it to /api/question. Still an array, because a 題組 plus its children is one element.",
+        "description": "Admin only, and **nothing is written** -- which is why it answers 200 with no ids: the same screenshot can be re-run as many times as it takes to get a usable draft, and a human reviews and edits the result before POSTing it to /api/question. An array of any length: one screenshot may hold several questions, several crops may hold one, and a 題組 plus its children is a single element either way.",
         "tags": [
           "question"
         ],
@@ -6728,6 +6728,13 @@
                               "type": "integer"
                             },
                             "description": "Ids the model invented are dropped, not rejected -- the admin re-picks anyway"
+                          },
+                          "tagIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "integer"
+                            },
+                            "description": "Same allowlist as conceptIds, but absent rather than [] when nothing was picked -- tags are optional end to end, and the preview page reads an absent field as \"keep whatever the admin picked\""
                           },
                           "childQuestions": {
                             "type": "array",

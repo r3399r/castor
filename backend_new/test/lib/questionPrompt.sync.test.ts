@@ -68,4 +68,27 @@ describe('QUESTION_EXTRACT_INSTRUCTION', () => {
     expect(QUESTION_EXTRACT_INSTRUCTION).toContain('題組的 conceptIds');
     expect(QUESTION_EXTRACT_INSTRUCTION).toContain('子題的 conceptIds 是選填');
   });
+
+  // An upload holding several questions, and several crops holding one, are
+  // the two readings the instruction has to keep apart -- it spent a long
+  // time asserting the first was unusual ("通常回傳長度為 1 的 array"), which
+  // is the kind of sentence that produces a draft missing half the paper
+  // with nothing failing anywhere.
+  it('tells the model an upload may hold several questions', () => {
+    expect(QUESTION_EXTRACT_INSTRUCTION).toContain('可能是一道題目，也可能是多道題目');
+    expect(QUESTION_EXTRACT_INSTRUCTION).toContain('不要只辨識第一道就停');
+    // The merge rule it has to coexist with: crops of one question are
+    // still one question.
+    expect(QUESTION_EXTRACT_INSTRUCTION).toContain('要合併為一題');
+  });
+
+  // tagIds is picked from a second list the same way conceptIds is picked
+  // from the first, and the only thing that stops it behaving like a
+  // required field is the text saying so -- an edit that drops the
+  // optionality has no other failure mode than tags being guessed.
+  it('documents tagIds as optional and distinct from the concept list', () => {
+    expect(QUESTION_EXTRACT_INSTRUCTION).toContain('## 標籤 tagIds');
+    expect(QUESTION_EXTRACT_INSTRUCTION).toContain('conceptIds 必填，tagIds 選填');
+    expect(QUESTION_EXTRACT_INSTRUCTION).toContain('沒有提供標籤清單時，不要輸出 tagIds');
+  });
 });

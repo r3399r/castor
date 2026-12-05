@@ -397,6 +397,57 @@ describe('questionImageAiSchema', () => {
     expect(result.success).toBe(true);
   });
 
+  // tagIds is the one list the model may leave out on purpose: a subject
+  // with no tags gets no tag list in the prompt, and a question that
+  // matches none of them is told to omit the field rather than guess.
+  it('accepts tagIds, and a question with tagIds omitted entirely', () => {
+    const withTags = questionImageAiSchema.safeParse([
+      {
+        type: 'SINGLE',
+        content: '<p>x</p>',
+        options: 'A|B',
+        answer: 'A',
+        difficulty: 5,
+        conceptIds: [1],
+        tagIds: [3, 7],
+      },
+    ]);
+    expect(withTags.success).toBe(true);
+
+    const withoutTags = questionImageAiSchema.safeParse([
+      { type: 'SINGLE', content: '<p>x</p>', options: 'A|B', answer: 'A', difficulty: 5 },
+    ]);
+    expect(withoutTags.success).toBe(true);
+  });
+
+  // question_tag rows only ever exist for a top-level question, so a child
+  // has no tagIds field to fill -- one that arrives anyway is stripped by
+  // zod rather than failing the transcription, which is the same thing the
+  // prompt asks for and one less reason to reject a usable draft.
+  it('strips tagIds from a child question', () => {
+    const result = questionImageAiSchema.safeParse([
+      {
+        type: 'GROUP',
+        content: '<p>題組</p>',
+        difficulty: 5,
+        conceptIds: [1],
+        childQuestions: [
+          {
+            type: 'SINGLE',
+            sortOrder: 0,
+            content: '<p>子題</p>',
+            options: 'A|B',
+            answer: 'A',
+            difficulty: 5,
+            tagIds: [3],
+          },
+        ],
+      },
+    ]);
+    expect(result.success).toBe(true);
+    expect(result.data?.[0].childQuestions?.[0]).not.toHaveProperty('tagIds');
+  });
+
   it('accepts a question with conceptIds omitted entirely', () => {
     const result = questionImageAiSchema.safeParse([
       { type: 'FILL', content: '<p>填空</p>', options: '1|2|3', answer: '301', difficulty: 8 },

@@ -46,8 +46,8 @@ type ChildQuestionDraft = {
 }
 
 // The shape pasted into the textarea below -- everything except
-// subjectId/examId/tagIds, which come from this page's own pickers and
-// get merged in at submit time rather than being part of the pasted JSON.
+// subjectId/examId, which come from this page's own pickers and get merged
+// in at submit time rather than being part of the pasted JSON.
 type QuestionDraft = {
   type?: string
   content?: string
@@ -55,6 +55,18 @@ type QuestionDraft = {
   answer?: string
   difficulty?: number
   conceptIds?: number[]
+  /**
+   * Tags the extraction picked, which the picker below starts from.
+   *
+   * Still the picker's value that gets submitted, not this -- touching the
+   * picker for a question replaces the draft's suggestion for it entirely
+   * (see `tagValue`), because a suggestion the admin has already corrected
+   * is not a suggestion any more. Optional, like `tagIds` everywhere else:
+   * a question the model matched no tag to, a subject with no tags, and a
+   * hand-pasted batch all arrive without it, and all three mean "the admin
+   * decides".
+   */
+  tagIds?: number[]
   childQuestions?: ChildQuestionDraft[]
 }
 
@@ -205,6 +217,19 @@ export default function SubjectNewQuestionClient() {
   // rather than silently skipping it.
   const hasInvalidQuestion = parsedQuestions.some((q) => missingFields(q).length > 0)
 
+  // Ids from the pasted JSON are filtered against this subject's own tags:
+  // the server already drops the ones it invented, but a hand-pasted batch
+  // can still name a tag from another subject, and a value with no matching
+  // option would sit in the picker invisibly and then be rejected on
+  // submit.
+  const tagValue = (index: number): string[] => {
+    const touched = tagSelections[index]
+    if (touched !== undefined) return touched
+    const suggested = parsedQuestions[index]?.tagIds ?? []
+    const known = new Set((subject?.tags ?? []).map((tag) => tag.id))
+    return suggested.filter((id) => known.has(id)).map(String)
+  }
+
   const handleCopyAllConcepts = async (
     conceptGroups: { concepts: { id: number; name: string }[] }[]
   ) => {
@@ -242,7 +267,7 @@ export default function SubjectNewQuestionClient() {
           answer: question.type === 'GROUP' ? undefined : question.answer,
           difficulty: question.difficulty,
           conceptIds: question.conceptIds,
-          tagIds: (tagSelections[i] ?? []).map(Number),
+          tagIds: tagValue(i).map(Number),
           childQuestions: question.childQuestions,
         })),
       }
@@ -384,6 +409,13 @@ export default function SubjectNewQuestionClient() {
         subjectId={subject.id}
         onQuestions={(json) => {
           setQuestionsInput(json)
+          // A fresh recognition is a fresh batch, so the picks made for the
+          // previous one are cleared rather than left to shadow the tags
+          // this draft suggests (tagValue treats any entry here as "the
+          // admin has decided this one"). Deliberately not done on every
+          // textarea keystroke below -- editing a question's content is not
+          // a new batch, and clearing there would drop tag picks mid-edit.
+          setTagSelections({})
           setSubmitStatus({})
           setBatchError(null)
         }}
@@ -400,7 +432,7 @@ export default function SubjectNewQuestionClient() {
             setSubmitStatus({})
             setBatchError(null)
           }}
-          placeholder='[{"type":"SINGLE", "content":"...", "options":"A|B|C|D", "answer":"A", "difficulty":5, "conceptIds":[1]}, "tagIds":[1,2], ...]'
+          placeholder='[{"type":"SINGLE", "content":"...", "options":"A|B|C|D", "answer":"A", "difficulty":5, "conceptIds":[1], "tagIds":[1,2]}, ...]'
           className="h-48 w-full rounded-lg border border-brown-300 p-3 font-mono text-sm"
         />
         {parseError && <p className="text-sm text-red-600">{parseError}</p>}
@@ -594,7 +626,7 @@ export default function SubjectNewQuestionClient() {
                         value: String(tag.id),
                         label: tag.name,
                       }))}
-                      value={tagSelections[i] ?? []}
+                      value={tagValue(i)}
                       onChange={(value) =>
                         setTagSelections((prev) => ({ ...prev, [i]: value }))
                       }
