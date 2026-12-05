@@ -46,6 +46,7 @@ SELECT COUNT(*), AVG(awarded_points), MIN(awarded_points), MAX(awarded_points)
 ```
 
 第二個直接給出「每題實際幾分」。
+**2.0.0 已於 2026-12-05 發布，所以這兩支查詢現在跑得了。**但對組前要先看樣本：封測期間 `BETA_MODE` 開著，`user.beta` 白名單才能抽題與作答，所以 `reply` 裡只有名單內那幾人的資料，`duration_global_stat.median_ms` 可能還是空的或每天大幅跳動。把它当成校準值之前，先確認 `COUNT(*)` 到了有意義的量級，並在白名單放開後重跑一次——下面的推論在那之前仍然是唯一的依據。
 
 ### 一個不對稱性，決定時要記得
 
@@ -73,6 +74,7 @@ SELECT COUNT(*), AVG(awarded_points), MIN(awarded_points), MAX(awarded_points)
 對照之下，調降捐款金額不需要碰 `user_guardian` 一個欄位，也不需要 migration：
 `donation.amount` 在確認時就凍結了，歷史不會被改寫。代價是純粹的承諾問題
 （已養滿但還沒選組織的人會看到金額變少），而那個代價在上線前是零。
+2.0.0 已於 2026-12-05 發布，所以那個代價不再是零：要先數出「已養滿但未選組織」的人有多少，該查詢在 `DONATION.md` 的「改金額前的兩條檢查」。
 完整的兩個方向對照見 `DONATION.md`。
 
 ---

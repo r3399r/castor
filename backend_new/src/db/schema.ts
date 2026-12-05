@@ -444,7 +444,7 @@ export const pointTransactionTable = mysqlTable('point_transaction', {
 // Store catalog for the box/guardian feature -- one row per redeemable
 // guardian (name/cost mirror what used to be webapp's hardcoded
 // storeEggs mock). No admin CRUD yet; managed by hand via
-// db/script/v1.0.0/insert_guardian.sql and direct SQL updates, same as
+// db/script/v2.0.0/insert_guardian.sql and direct SQL updates, same as
 // category's seed data.
 //
 // There is no `theme` column. It held a per-egg display label that was a
