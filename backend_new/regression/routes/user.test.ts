@@ -319,7 +319,7 @@ describe('user routes', () => {
       expect(res.status).toBe(201);
     });
 
-    it('refreshes only lastLoginAt for a returning user, leaving other fields untouched', async () => {
+    it('refreshes lastLoginAt and the avatar for a returning user, leaving name and email untouched', async () => {
       const [{ insertId }] = await getDb().insert(userTable).values({
         firebaseUid: 'returning-uid',
         email: 'original@example.com',
@@ -329,8 +329,10 @@ describe('user routes', () => {
         createdAt: new Date('2020-01-01T00:00:00Z'),
         updatedAt: new Date('2020-01-01T00:00:00Z'),
       });
-      // Firebase-side profile changed since the row was created -- sync
-      // should not overwrite the stored name/email/avatar with these.
+      // Firebase-side profile changed since the row was created. The
+      // avatar follows it; the name does not, because the name is
+      // self-editable through PUT /me and syncing it back would undo the
+      // user's own edit on their next sign-in.
       vi.mocked(verifyIdTokenFull).mockResolvedValue({
         uid: 'returning-uid',
         email: 'changed@example.com',
@@ -345,12 +347,39 @@ describe('user routes', () => {
         id: insertId,
         email: 'original@example.com',
         name: 'Original Name',
-        avatar: 'https://example.com/original.png',
+        avatar: 'https://example.com/changed.png',
       });
       expect(new Date(body.lastLoginAt!).getTime()).toBeGreaterThan(new Date('2020-01-01T00:00:00Z').getTime());
 
       const rows = await getDb().select().from(userTable).where(eq(userTable.firebaseUid, 'returning-uid'));
       expect(rows).toHaveLength(1);
+      expect(rows[0]!.avatar).toBe('https://example.com/changed.png');
+    });
+
+    // Sign-in is Google-only, so a token with no `picture` claim means the
+    // user removed their photo -- not that the provider withheld it. The
+    // null is therefore written rather than skipped, or an avatar the user
+    // deleted would stay on their profile page forever.
+    it('clears a returning user avatar when the identity carries no picture', async () => {
+      await getDb().insert(userTable).values({
+        firebaseUid: 'depictured-uid',
+        email: 'depictured@example.com',
+        avatar: 'https://example.com/removed.png',
+        createdAt: new Date('2020-01-01T00:00:00Z'),
+      });
+      vi.mocked(verifyIdTokenFull).mockResolvedValue({
+        uid: 'depictured-uid',
+        email: 'depictured@example.com',
+        name: null,
+        picture: null,
+      });
+
+      const res = await postSync();
+      expect(res.status).toBe(200);
+      expect((await res.json()).avatar).toBeNull();
+
+      const rows = await getDb().select().from(userTable).where(eq(userTable.firebaseUid, 'depictured-uid'));
+      expect(rows[0]!.avatar).toBeNull();
     });
 
     /**

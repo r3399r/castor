@@ -5304,7 +5304,7 @@
       "post": {
         "operationId": "postApiUserSync",
         "summary": "Find or create the caller from their Firebase identity",
-        "description": "Called on every sign-in; the only thing that ever creates a user row, which is why it is the one route here not behind requireUser. Returns 201 when it created the row. Only lastLoginAt is refreshed for a returning user -- a changed name or avatar on the Firebase side is not written back. The caller's subscription comes with it so sign-in needs one authenticated request rather than two.",
+        "description": "Called on every sign-in; the only thing that ever creates a user row, which is why it is the one route here not behind requireUser. Returns 201 when it created the row. For a returning user lastLoginAt and avatar are refreshed from the verified identity; a changed name or email on the Firebase side is not written back (name is self-editable through PUT /user/me, so syncing it would undo the user's own edit). The caller's subscription comes with it so sign-in needs one authenticated request rather than two.",
         "tags": [
           "user"
         ],
