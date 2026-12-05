@@ -100,7 +100,14 @@ const assertClozeBlanksMatchAnswer = (
 
 type Db = TransactionEnv['Variables']['db'];
 
-const childQuestionSchema = z.object({
+/**
+ * One sub-question of a 題組.
+ *
+ * Shared by creation and by `PUT /:id/child/:childId`, deliberately: a
+ * child that can be created but not re-stated in the same shape is a form
+ * the admin page cannot round-trip.
+ */
+export const childQuestionSchema = z.object({
   type: z.enum(['SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL']),
   sortOrder: z.number().int().min(0),
   content: z.string().min(1),
@@ -1212,6 +1219,26 @@ const updateDoc = describeRoute({
   },
 });
 
+const updateChildDoc = describeRoute({
+  summary: "Update one sub-question of a 題組",
+  description:
+    "Admin only, and the only way to edit a child: `PUT /:id` refuses one. The body is the same shape creation takes for a child, so the admin form round-trips it. No exam and no tags -- a child has neither -- and `conceptIds` replaces the child's own links while only ever *adding* to its parent's: see the handler on why a removal there is the parent's own endpoint to make.",
+  tags: ['question'],
+  responses: {
+    200: {
+      description: 'The sub-question as saved',
+      content: { 'application/json': { schema: resolver(questionRowSchema) } },
+    },
+    400: {
+      description:
+        'A malformed body, an img-placeholder left in the content, or a concept outside the subject',
+    },
+    401: { description: 'No valid identity' },
+    403: { description: 'Not an admin' },
+    404: { description: 'No such question, or it is not a child of that one' },
+  },
+});
+
 const deleteDoc = describeRoute({
   summary: 'Delete one question',
   description:
@@ -2059,6 +2086,15 @@ export const question = new Hono<UserEnv>()
 
     const [found] = await db.select().from(questionTable).where(eq(questionTable.id, id));
     if (found === undefined) throw new NotFoundError(`question ${id} not found`);
+    // A child has no exam link and no tags, so this body does not describe
+    // one: `examId` is required here, and writing it would give the child
+    // an exam row that createOneQuestion never creates and that nothing
+    // reads. Refused rather than accepted-and-ignored, the same way
+    // PUT /:id/enabled refuses a child.
+    if (found.parentId !== null)
+      throw new BadRequestError(
+        `question ${id} is a sub-question; update it through PUT /api/question/${found.parentId}/child/${id}`
+      );
 
     assertNoImagePlaceholder(data.content, 'content');
     assertClozeBlanksMatchAnswer(data.type, data.content, data.answer, `question ${id}`);
@@ -2096,6 +2132,109 @@ export const question = new Hono<UserEnv>()
     const [updated] = await db.select().from(questionTable).where(eq(questionTable.id, id));
     return c.json(toQuestionRowDto(updated) satisfies z.infer<typeof questionRowSchema>);
   })
+  .put(
+    '/:id/child/:childId',
+    updateChildDoc,
+    zValidator('json', childQuestionSchema),
+    async (c) => {
+      const db = c.get('db');
+      const id = Number(c.req.param('id'));
+      const childId = Number(c.req.param('childId'));
+      const data = c.req.valid('json');
+      console.log(`PUT /api/question/${id}/child/${childId} type=${data.type}`);
+
+      const [child] = await db
+        .select()
+        .from(questionTable)
+        .where(eq(questionTable.id, childId));
+      // One 404 for both halves on purpose: a child id that exists under
+      // some *other* parent is not this group's to edit, and saying which
+      // of the two was wrong would answer a question the caller has no
+      // business asking.
+      if (child === undefined || child.parentId !== id)
+        throw new NotFoundError(`question ${id} has no sub-question ${childId}`);
+
+      assertNoImagePlaceholder(data.content, 'content');
+      // No assertClozeBlanksMatchAnswer: childQuestionSchema's type enum
+      // has no CLOZE in it, so the check would return at its first line.
+
+      const conceptIdsSet = [...new Set(data.conceptIds ?? [])];
+      if (conceptIdsSet.length > 0)
+        await validateConceptsForSubject(db, child.subjectId, conceptIdsSet);
+
+      await db
+        .update(questionTable)
+        .set({
+          type: data.type,
+          sortOrder: data.sortOrder,
+          content: data.content,
+          options: data.options,
+          answer: data.answer,
+          difficulty: data.difficulty,
+          updatedAt: new Date(),
+        })
+        // isGroup is left alone rather than written false: the enum above
+        // cannot carry GROUP, so a child's stays what creation set.
+        // adjustedDifficulty is left alone for the reason PUT /:id leaves
+        // it alone -- it is the drifted figure, not the seed.
+        .where(eq(questionTable.id, childId));
+
+      // The child's own links are replaced outright, and count toward
+      // nothing: numberOfQuestions measures questions a user can be
+      // *given*, and a 題組 is one of those however many children name the
+      // same concept. createOneQuestion skips them for that reason too.
+      await db.delete(questionConceptTable).where(eq(questionConceptTable.questionId, childId));
+      if (conceptIdsSet.length > 0)
+        await db
+          .insert(questionConceptTable)
+          .values(conceptIdsSet.map((conceptId) => ({ questionId: childId, conceptId })));
+
+      // The parent has to stay a superset of every child's concepts --
+      // every concept filter in this file (the admin list, /count, the
+      // adaptive pools) resolves question_concept against top-level rows,
+      // so a concept living only on a child is invisible to all three and
+      // a group whose concepts had all moved down would stop being served
+      // at all. createOneQuestion establishes that by merging; this keeps
+      // it.
+      //
+      // Additive only, and that asymmetry is deliberate: the parent's link
+      // rows are the merged set, so nothing records which of them the
+      // parent named itself. Dropping a concept from this child cannot
+      // tell whether the parent still wants it, and guessing would quietly
+      // narrow what the group is served for. Removing one from the parent
+      // is PUT /:id/concept, which is what the admin form's own 觀念 field
+      // already sends.
+      const parentLinks = await db
+        .select({ conceptId: questionConceptTable.conceptId })
+        .from(questionConceptTable)
+        .where(eq(questionConceptTable.questionId, id));
+      const parentConceptIds = new Set(parentLinks.map((link) => link.conceptId));
+      const missing = conceptIdsSet.filter((conceptId) => !parentConceptIds.has(conceptId));
+      if (missing.length > 0) {
+        await db
+          .insert(questionConceptTable)
+          .values(missing.map((conceptId) => ({ questionId: id, conceptId })));
+        // +1 each, matching PUT /:id/concept: these are new concepts for
+        // the *group*, which is the servable question being counted.
+        for (const conceptId of missing)
+          await db
+            .update(conceptTable)
+            .set({ numberOfQuestions: sql`${conceptTable.numberOfQuestions} + 1` })
+            .where(eq(conceptTable.id, conceptId));
+      }
+
+      // Resolves to the parent by itself (`parentId ?? id`), which is
+      // where fb_post_id and fb_caption_dirty live. A child's content is
+      // part of the group's rendered image, so changing it is a repost.
+      await markFacebookPostStale(db, child, { repost: data.content !== child.content });
+
+      const [updated] = await db
+        .select()
+        .from(questionTable)
+        .where(eq(questionTable.id, childId));
+      return c.json(toQuestionRowDto(updated) satisfies z.infer<typeof questionRowSchema>);
+    }
+  )
   .delete('/:id', deleteDoc, async (c) => {
     const db = c.get('db');
     const id = Number(c.req.param('id'));

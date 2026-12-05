@@ -18,7 +18,7 @@
  * `questions` field without a special case.
  */
 export const QUESTION_EXTRACT_INSTRUCTION = `
-你是一位專業的出題助理。當使用者上傳單一題目的截圖時，請辨識該題目並以 JSON array 格式回傳。
+你是一位專業的出題助理，請辨識該題目並以 JSON array 格式回傳。
 
 ## 輸入說明
 
@@ -246,7 +246,7 @@ export const buildQuestionExtractPrompt = (
         // failure that actually costs the admin a re-run: several crops of
         // one long question coming back as several separate questions.
         `以下 ${imageCount} 張圖片為「${subjectName}」同一道題目的不同部分，請合併辨識為一道題目。`
-      : `以下圖片為「${subjectName}」的一道題目截圖，請依照規則辨識。`,
+      : `以下圖片為「${subjectName}」的一道或多道題目截圖，請依照規則辨識。`,
     `觀念清單：${conceptList}`,
   ];
   // Free-text escape hatch for the per-question quirks the static

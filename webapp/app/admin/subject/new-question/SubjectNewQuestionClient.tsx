@@ -406,17 +406,21 @@ export default function SubjectNewQuestionClient() {
         {parseError && <p className="text-sm text-red-600">{parseError}</p>}
       </section>
 
-      {/* Renders itself only while a placeholder is left. Sits above the
-          preview because it is the blocker: missingFields() refuses to let
-          the batch submit until these are replaced. */}
+      {/* Sits above the preview because an unfilled placeholder is the
+          blocker: missingFields() refuses to let the batch submit until
+          every one is replaced. It also lists the figures already
+          uploaded, so the wrong crop can be swapped without hand-editing
+          the JSON -- that re-uploads rather than overwriting, see the
+          panel. */}
       <div className="mt-4">
         <QuestionFigurePanel
-          questionsJson={questionsInput}
+          text={questionsInput}
           onReplace={(next) => {
             setQuestionsInput(next)
             setSubmitStatus({})
             setBatchError(null)
           }}
+          hint="AI 無法轉錄題目中的圖表，先留下佔位。請自行從原卷截圖（Win+Shift+S）後依序上傳，上傳完會自動把 JSON 裡的佔位換成網址。待補的補完才能送出；已上傳的可以重新選檔案換掉。"
         />
       </div>
 

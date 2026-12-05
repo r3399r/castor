@@ -5,11 +5,13 @@ import { apiDelete, apiFetch, apiPost, apiPut, LIMIT } from '@/lib/api'
 import Pagination from '@/components/Pagination'
 import { Button, ErrorState, FormPanel, LoadingState, PageHeader, TableFrame } from '@/components/ui'
 import SortableTh, { type SortDirection } from '@/components/SortableTh'
-import type { AdminSubject, GetSubjectsResponse, Paginate } from '@/types/api'
-
-// High enough to fetch every subject in one page for the picker dropdown --
-// there's no realistic admin dataset near this size yet.
-const ALL_ITEMS_LIMIT = 1000
+import type { Paginate } from '@/types/api'
+import {
+  CascadeSelect,
+  CategorySelect,
+  useCascadeCatalogue,
+  useSubjectPicker,
+} from '../pickers'
 
 type ConceptGroupDto = {
   id: number
@@ -18,19 +20,23 @@ type ConceptGroupDto = {
   createdAt: string | null
 }
 
-// Subject names aren't unique, so the picker needs each subject's
-// categories alongside its name to tell duplicates apart.
-
 type SortColumn = 'id' | 'name' | 'subject'
 
-// Flat, dash-separated label for the picker dropdown, where a single line
-// of text is all we have to disambiguate same-named subjects.
-const subjectOptionLabel = (subject: AdminSubject) =>
-  subject.categories ? `${subject.name} - ${subject.categories}` : subject.name
+// The 科目 dropdown shows the bare subject name. It used to carry
+// `科目 - 類別`, because one dropdown held every subject and subject names
+// aren't unique; the 類別 dropdown beside it now answers that, and the
+// suffix was repeating the category on every option. Two same-named
+// subjects inside one category are still indistinguishable there -- the
+// `categories` summary stays on the row, where the table's 類別 column
+// prints it.
 
 export default function ConceptGroupClient() {
   const [conceptGroups, setConceptGroups] = useState<ConceptGroupDto[] | null>(null)
-  const [allSubjects, setAllSubjects] = useState<AdminSubject[]>([])
+  const {
+    subjects: allSubjects,
+    categories: categoryList,
+    kinds: kindList,
+  } = useCascadeCatalogue()
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
   const [loading, setLoading] = useState(true)
@@ -56,6 +62,12 @@ export default function ConceptGroupClient() {
     () => new Map(allSubjects.map((s) => [s.id, s])),
     [allSubjects]
   )
+
+  // One per picker, because the two are independent: the create form keeps
+  // its category while a row is edited, and only one row is ever being
+  // edited.
+  const createPicker = useSubjectPicker(allSubjects)
+  const editPicker = useSubjectPicker(allSubjects)
 
   const load = async (
     targetPage: number,
@@ -83,9 +95,6 @@ export default function ConceptGroupClient() {
 
   useEffect(() => {
     load(1, sortColumn, sortDirection)
-    apiFetch<GetSubjectsResponse>('subject', { limit: ALL_ITEMS_LIMIT })
-      .then((res) => setAllSubjects(res.data))
-      .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -116,6 +125,13 @@ export default function ConceptGroupClient() {
     setEditName(conceptGroup.name)
     setEditSubjectId(String(conceptGroup.subjectId))
     setEditError(null)
+    // Opens with no category, so the 科目 dropdown is disabled -- showing,
+    // but not offering to change, the subject the row is already on. A
+    // concept group stores no category of its own and the subject it points
+    // at may sit in several, so there is no one category to restore here;
+    // changing the subject means picking a 類別 first, exactly as creating
+    // one does.
+    editPicker.setCategoryId('')
   }
 
   const cancelEdit = () => {
@@ -123,6 +139,7 @@ export default function ConceptGroupClient() {
     setEditName('')
     setEditSubjectId('')
     setEditError(null)
+    editPicker.setCategoryId('')
   }
 
   const handleUpdate = async (id: number) => {
@@ -188,18 +205,25 @@ export default function ConceptGroupClient() {
           placeholder="新增觀念群組名稱"
           className="flex-1 rounded-md border border-brown-300 bg-white px-3 py-2 text-sm text-black-900 outline-none focus:border-blue-700"
         />
-        <select
+        <CategorySelect
+          value={createPicker.categoryId}
+          onChange={(value) => {
+            createPicker.setCategoryId(value)
+            // The chosen subject may not be in the new category, and
+            // whether it is cannot be known until the ids arrive -- so it
+            // goes either way.
+            setNewSubjectId('')
+          }}
+          kinds={kindList}
+          categories={categoryList}
+          variant="form"
+        />
+        <CascadeSelect
+          level={createPicker}
           value={newSubjectId}
-          onChange={(e) => setNewSubjectId(e.target.value)}
-          className="w-56 rounded-md border border-brown-300 bg-white px-3 py-2 text-sm text-black-900 outline-none focus:border-blue-700"
-        >
-          <option value="">-- 選擇科目 --</option>
-          {allSubjects.map((s) => (
-            <option key={s.id} value={s.id}>
-              {subjectOptionLabel(s)}
-            </option>
-          ))}
-        </select>
+          onChange={setNewSubjectId}
+          variant="form"
+        />
         <Button type="submit" disabled={creating || newName.trim() === '' || !newSubjectId} loading={creating} className="shrink-0">
           {creating ? '新增中…' : '新增'}
         </Button>
@@ -212,8 +236,8 @@ export default function ConceptGroupClient() {
             <tr className="border-b border-brown-300/60 text-xs font-medium text-black-700">
               <SortableTh label="ID" column="id" activeColumn={sortColumn} direction={sortDirection} onSort={handleSort} />
               <SortableTh label="名稱" column="name" activeColumn={sortColumn} direction={sortDirection} onSort={handleSort} />
-              <SortableTh label="科目" column="subject" activeColumn={sortColumn} direction={sortDirection} onSort={handleSort} />
               <th className="px-4 py-3">類別</th>
+              <SortableTh label="科目" column="subject" activeColumn={sortColumn} direction={sortDirection} onSort={handleSort} />
               <th className="px-4 py-3 text-right">操作</th>
             </tr>
           </thead>
@@ -247,25 +271,42 @@ export default function ConceptGroupClient() {
                   </td>
                   <td className="px-4 py-3 text-black-500">
                     {isEditing ? (
-                      <select
-                        value={editSubjectId}
-                        onChange={(e) => setEditSubjectId(e.target.value)}
-                        className="w-full rounded-md border border-brown-300 bg-white px-2 py-1 text-sm outline-none focus:border-blue-700"
-                      >
-                        {allSubjects.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {subjectOptionLabel(s)}
-                          </option>
-                        ))}
-                      </select>
+                      // While the row is open this cell holds the
+                      // narrowing dropdown instead of the subject's own
+                      // categories, so the pair reads 類別 then 科目
+                      // across the row. The categories of whichever
+                      // subject ends up selected are back the moment the
+                      // row closes -- and they are a different thing:
+                      // a subject often belongs to more than one.
+                      <CategorySelect
+                        value={editPicker.categoryId}
+                        onChange={(value) => {
+                          editPicker.setCategoryId(value)
+                          // The row's own subject may not be in the new
+                          // category, and which way round cannot be known
+                          // until the ids arrive.
+                          setEditSubjectId('')
+                        }}
+                        kinds={kindList}
+                        categories={categoryList}
+                        variant="cell"
+                      />
                     ) : (
-                      subjectById.get(conceptGroup.subjectId)?.name ?? '-'
+                      subjectById.get(conceptGroup.subjectId)?.categories ?? '-'
                     )}
                   </td>
                   <td className="px-4 py-3 text-black-500">
-                    {(isEditing
-                      ? subjectById.get(Number(editSubjectId))?.categories
-                      : subjectById.get(conceptGroup.subjectId)?.categories) ?? '-'}
+                    {isEditing ? (
+                      <CascadeSelect
+                        level={editPicker}
+                        value={editSubjectId}
+                        onChange={setEditSubjectId}
+                        pinnedLabel={subjectById.get(Number(editSubjectId))?.name}
+                        variant="cell"
+                      />
+                    ) : (
+                      subjectById.get(conceptGroup.subjectId)?.name ?? '-'
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-2">
@@ -273,7 +314,11 @@ export default function ConceptGroupClient() {
                         <>
                           <button
                             onClick={() => handleUpdate(conceptGroup.id)}
-                            disabled={savingId === conceptGroup.id}
+                            disabled={
+                              savingId === conceptGroup.id ||
+                              editName.trim() === '' ||
+                              !editSubjectId
+                            }
                             className="rounded-md bg-blue-700 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-spirit-forest disabled:opacity-50"
                           >
                             {savingId === conceptGroup.id ? '儲存中…' : '儲存'}
