@@ -1,0 +1,312 @@
+.page {
+  --learning-page-background: linear-gradient(
+    180deg,
+    #f5f3e9 0%,
+    #eef1e8 34%,
+    #e1ebe5 68%,
+    #cfdfda 100%
+  );
+  --learning-footer-link: #f3f1e8;
+  --learning-footer-copyright: #c6d4cd;
+  min-height: 100vh;
+  color: var(--color-spirit-ink);
+}
+
+.main { padding-bottom: 24px; }
+.pageHeader { margin-bottom: 20px; }
+
+.planCard {
+  padding: 32px;
+  border-radius: 16px;
+  box-shadow: none;
+}
+
+.currentSummary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 24px;
+  color: var(--color-spirit-canopy);
+}
+
+.currentSummary strong { overflow-wrap: anywhere; }
+.cancelledBadge { border-color: var(--color-warning-border); background: var(--color-warning-soft); color: var(--color-warning-text); }
+.pendingBadge { border-color: var(--color-warning-border); background: var(--color-warning-soft); color: var(--color-warning-text); }
+.paymentBadge { border-color: var(--color-danger); background: var(--color-danger-soft); color: var(--color-danger-text); }
+
+.benefitSummary h2,
+.choiceHeading {
+  margin-bottom: 14px;
+  color: var(--color-spirit-canopy);
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: var(--leading-tight);
+}
+
+.benefitSummary ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.benefitSummary li {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--color-spirit-mist);
+}
+
+.benefitSummary li > span {
+  display: flex;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--color-category-leaf-soft);
+  color: var(--color-spirit-leaf);
+}
+
+.benefitSummary li strong { min-width: 0; overflow-wrap: anywhere; font-size: .9375rem; }
+
+/*
+  One rule and one heading per choice: the plan group and the day-pass
+  payment group use the same .planOptions grid and the same card styling,
+  so with nothing between them the payment methods read as four more
+  plans. The rule sits on the block, not between the cards, so it also
+  separates the first group from 訂閱包含 above it.
+*/
+.choiceBlock {
+  margin-top: 28px;
+  padding-top: 28px;
+  border-top: 1px solid var(--color-spirit-line);
+}
+
+.billingFieldset {
+  margin-top: 0;
+}
+
+.planOptions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.planOption {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--color-spirit-line);
+  border-radius: 12px;
+  background: var(--color-spirit-paper);
+  cursor: pointer;
+}
+
+.planOption:has(input:checked) {
+  border-color: var(--color-spirit-leaf);
+  box-shadow: 0 0 0 1px var(--color-spirit-leaf);
+}
+
+.planOption input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.planOption:has(input:focus-visible) { outline: var(--spirit-focus-outline); outline-offset: 3px; }
+.billingFieldset[aria-disabled="true"] .planOption { cursor: default; }
+.billingFieldset[aria-disabled="true"] .planOption:not(.currentPlan) { opacity: .72; }
+/* A plan this account cannot buy right now (see planOffer). Dimmed
+   rather than hidden: the catalogue is part of what the page is for,
+   and the copy under the picker says what to do to unlock it. */
+.planOptionBlocked { cursor: default; opacity: .55; }
+.planOptionBlocked:has(input:checked) { border-color: var(--color-spirit-line); box-shadow: none; }
+
+.radioMark {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border: 2px solid var(--color-spirit-muted-soft);
+  border-radius: 50%;
+  background: var(--color-spirit-paper);
+}
+
+.planOption:has(input:checked) .radioMark { border: 5px solid var(--color-spirit-leaf); }
+.planOptionContent { display: grid; min-width: 0; gap: 5px; }
+.planOptionHeading { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; }
+.planOptionHeading > strong { color: var(--color-spirit-ink-soft); font-size: 1rem; }
+.planBadges { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.planOptionPrice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
+.planOptionPrice > strong { color: var(--color-spirit-canopy); font-size: 1.5rem; }
+.planOptionPrice > span,
+.planOptionContent small { color: var(--color-spirit-muted); }
+
+.planAction {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 26px;
+  padding-top: 24px;
+  border-top: 1px solid var(--color-spirit-line);
+  text-align: center;
+}
+
+.planAction p { color: var(--color-spirit-ink-soft); line-height: var(--leading-comfortable); }
+.subscribeButton { width: min(100%, 460px); }
+
+.statusError {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  color: var(--color-danger-text);
+}
+
+.dialogCopy {
+  color: var(--color-spirit-muted);
+  line-height: var(--leading-comfortable);
+}
+
+.managementNotice {
+  margin-top: 18px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--color-spirit-mist);
+  color: var(--color-spirit-muted);
+  font-size: .875rem;
+  line-height: 1.5;
+}
+
+.section { margin-top: 56px; }
+.sectionHeading { max-width: 720px; margin-bottom: 20px; }
+.sectionHeading h2 {
+  color: var(--color-spirit-canopy);
+  font-size: clamp(1.375rem, 2vw, 1.625rem);
+  font-weight: 700;
+  line-height: var(--leading-tight);
+}
+
+.analysisGrid {
+  display: grid;
+  /* Was repeat(3, …), which stranded the fourth card alone on a second
+     row. auto-fit lays out as many as fit and stretches the rest, so
+     three cards still read exactly as they did. */
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 20px;
+}
+
+.analysisCard { padding: 24px; box-shadow: none; }
+.analysisIcon {
+  display: flex;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 18px;
+  border-radius: 50%;
+}
+
+.analysisIconLeaf { background: var(--color-category-leaf-soft); color: var(--color-spirit-leaf); }
+.analysisIconTeal { background: var(--color-info-soft); color: var(--color-spirit-teal); }
+.analysisIconGold { background: var(--color-category-gold-soft); color: var(--color-spirit-gold-ink); }
+.analysisIconClay { background: var(--color-badge-type); color: var(--color-badge-type-text); }
+
+.analysisCard h3,
+.spiritBonus h3 {
+  margin-bottom: 8px;
+  color: var(--color-spirit-ink-soft);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: var(--leading-tight);
+}
+
+.analysisCard p,
+.spiritCopy > p,
+.spiritBonus p,
+.faqItem p { color: var(--color-spirit-muted); line-height: var(--leading-comfortable); }
+
+.spiritSection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, .8fr);
+  align-items: center;
+  gap: 36px;
+  padding: 36px;
+  border: var(--spirit-border-muted);
+  border-radius: 16px;
+  background: var(--color-spirit-paper);
+  box-shadow: none;
+}
+
+.spiritSection .sectionHeading { margin-bottom: 12px; }
+.checkList { display: grid; gap: 10px; margin-top: 20px; }
+.checkList li { display: flex; align-items: flex-start; gap: 10px; line-height: 1.5; }
+.checkList svg { flex: none; margin-top: 2px; color: var(--color-spirit-leaf); }
+
+.spiritImageFrame {
+  position: relative;
+  display: flex;
+  width: min(100%, 280px);
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+}
+
+.spiritImageFrame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
+.spiritBonus {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 24px;
+  border-radius: 12px;
+  background: var(--color-category-gold-soft);
+}
+
+.bonusValue { flex: none; color: var(--color-spirit-gold-ink); font-size: 2.5rem; }
+
+.faqSection { margin-bottom: 48px; }
+.faqList { display: grid; gap: 12px; }
+.faqItem { border: var(--spirit-border-muted); border-radius: 12px; background: var(--color-spirit-paper); }
+.faqItem summary { padding: 18px 20px; color: var(--color-spirit-canopy); font-weight: 700; cursor: pointer; }
+.faqItem p { padding: 0 20px 20px; }
+
+@media (max-width: 63.999rem) {
+  .benefitSummary ul,
+  .analysisGrid { grid-template-columns: 1fr; }
+  .spiritSection { grid-template-columns: 1fr; row-gap: 28px; }
+  .spiritImageFrame { width: min(100%, 360px); }
+  .spiritImageFrame img { width: min(100%, 320px); }
+}
+
+@media (max-width: 47.999rem) {
+  .pageHeader { margin-bottom: 16px; }
+  .planCard,
+  .spiritSection { padding: 22px 18px; }
+  .benefitSummary li { padding: 12px 14px; }
+  .choiceBlock { margin-top: 22px; padding-top: 22px; }
+  .planOptions { grid-template-columns: 1fr; }
+  .planOption { padding: 16px; }
+  .planOptionHeading { align-items: flex-start; }
+  .planBadges { flex-direction: column; align-items: flex-end; }
+  .planAction :global(.sp-button) { width: 100%; }
+  .section { margin-top: 44px; }
+  .analysisCard { padding: 20px 18px; }
+  .spiritImageFrame { width: min(100%, 300px); }
+  .spiritImageFrame img { width: min(100%, 280px); }
+  .spiritBonus { align-items: flex-start; flex-direction: column; gap: 16px; }
+  .spiritBonus { padding: 20px 18px; }
+  .bonusValue { font-size: 2.25rem; }
+}

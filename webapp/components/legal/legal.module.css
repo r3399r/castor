@@ -1,0 +1,295 @@
+/*
+  The document pages: /contact, /terms, /privacy.
+
+  One stylesheet for all three because they are the same object -- a long
+  page of prose nobody reads for pleasure -- and because the three pages
+  are linked from one footer row, so a different measure or heading size
+  on one of them reads as a broken page rather than as variety.
+
+  Scoped to these routes on purpose: the learning pages keep their own
+  typography, and prose rules this loose (every p, li and dt inside
+  .doc) would reach into cards and tables if they lived in spirit.css.
+*/
+
+.page {
+  --learning-page-background: linear-gradient(
+    180deg,
+    #f5f3e9 0%,
+    #eef1e8 34%,
+    #e4ece7 66%,
+    #cfdfda 100%
+  );
+  --learning-footer-link: #f3f1e8;
+  --learning-footer-copyright: #c6d4cd;
+  display: flex;
+  min-height: 100vh;
+  min-height: 100dvh;
+  flex-direction: column;
+  color: var(--color-spirit-ink);
+}
+
+.main {
+  width: 100%;
+  flex: 1 0 auto;
+  padding-bottom: 32px;
+}
+
+.pageHeader {
+  margin-bottom: 18px;
+}
+
+/*
+  A reading measure, not the 1120px page container: a 1120px line of
+  Chinese prose is about 70 characters wide and loses the reader's place
+  on every wrap. The card stays centred inside the container so the
+  header above it keeps the site's alignment.
+*/
+.doc {
+  max-width: 768px;
+  margin: 0 auto;
+  padding: 36px 40px 40px;
+  border: 1px solid var(--color-spirit-line);
+  border-radius: var(--radius-spirit-surface);
+  background: var(--color-spirit-paper);
+}
+
+.meta {
+  color: var(--color-spirit-muted);
+  font-size: 0.875rem;
+}
+
+.lead {
+  margin-top: 14px;
+  color: var(--color-spirit-ink-soft);
+  font-size: 1rem;
+  line-height: var(--leading-relaxed);
+}
+
+.lead > * + * {
+  margin-top: 12px;
+}
+
+.toc {
+  margin-top: 24px;
+  padding: 18px 22px;
+  border-radius: var(--radius-spirit-control);
+  background: var(--color-spirit-mist);
+}
+
+.toc > h2 {
+  color: var(--color-spirit-canopy);
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+/* Multi-column rather than grid: a list marker on a grid item gets
+   clipped at the item's left edge in some browsers, and columns also
+   read down-then-across, which is the order a numbered list wants. */
+.toc ol {
+  margin-top: 10px;
+  columns: 2;
+  column-gap: 28px;
+  list-style: decimal;
+  padding-left: 1.5em;
+  color: var(--color-spirit-muted);
+  font-size: 0.9375rem;
+}
+
+.toc li {
+  margin-top: 6px;
+  break-inside: avoid;
+}
+
+.toc a {
+  color: var(--color-spirit-canopy);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--color-spirit-canopy) 35%, transparent);
+  text-underline-offset: 3px;
+}
+
+.toc a:hover,
+.toc a:focus-visible {
+  color: var(--color-spirit-teal);
+}
+
+.section {
+  margin-top: 34px;
+  /* So a #anchor from the table of contents does not land under the
+     sticky-looking dark header band. */
+  scroll-margin-top: 96px;
+}
+
+.section > h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-spirit-line);
+  color: var(--color-spirit-canopy);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: var(--leading-tight);
+}
+
+.sectionNumber {
+  flex: none;
+  color: var(--color-spirit-muted-soft);
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.section h3 {
+  margin-top: 20px;
+  color: var(--color-spirit-ink);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.section p,
+.section li,
+.section dd {
+  line-height: var(--leading-relaxed);
+  overflow-wrap: anywhere;
+}
+
+.section p {
+  margin-top: 12px;
+}
+
+.section ul,
+.section ol {
+  margin-top: 12px;
+  padding-left: 1.4em;
+}
+
+.section li + li { margin-top: 8px; }
+
+.section ul { list-style: disc; }
+.section ol { list-style: decimal; }
+.section li::marker { color: var(--color-spirit-muted-soft); }
+.section li > ul,
+.section li > ol { margin-top: 8px; }
+
+/*
+  The exclusion is load-bearing, and so is the `:global()` around it.
+
+  A class-plus-type selector outranks the single class
+  `.sp-button--primary`, so without the `:not()` this rule repaints the
+  contact page's button label teal on the button's own deep-teal fill and
+  the text all but disappears -- which is what it did until 2026-12-02.
+  Any shared component dropped into a .section is subject to the same
+  thing, so exclude it rather than restating its colours here.
+
+  Written as a bare `:not(.sp-button)` it is worse than useless: this is a
+  CSS module, so that class gets hashed like a local one and the rule
+  stops matching the global button -- and in this build the route 500s
+  outright. `:global()` is what keeps the name the one the component ships.
+*/
+.section a:not(:global(.sp-button)) {
+  color: var(--color-spirit-teal);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.section a:not(:global(.sp-button)):hover,
+.section a:not(:global(.sp-button)):focus-visible {
+  color: var(--color-spirit-teal-hover);
+}
+
+/* A definition list is the right shape for 「哪一類資料／包含什麼」 and
+   for 「這封信請附上什麼」: the term is scannable and the body is not
+   forced to repeat it. */
+.terms {
+  margin-top: 14px;
+  display: grid;
+  gap: 14px;
+}
+
+.terms > div {
+  padding: 16px 18px;
+  border: 1px solid var(--color-spirit-line);
+  border-radius: var(--radius-spirit-control);
+  background: var(--color-spirit-cream);
+}
+
+.terms dt {
+  color: var(--color-spirit-canopy);
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+.terms dd {
+  margin-top: 6px;
+  color: var(--color-spirit-ink-soft);
+  font-size: 0.9375rem;
+}
+
+.note {
+  margin-top: 16px;
+  padding: 14px 18px;
+  border-left: 3px solid var(--color-spirit-gold);
+  border-radius: 0 var(--radius-spirit-control) var(--radius-spirit-control) 0;
+  background: var(--color-spirit-gold-soft);
+  color: var(--color-spirit-gold-ink);
+  font-size: 0.9375rem;
+  line-height: var(--leading-relaxed);
+}
+
+.note > * + * { margin-top: 10px; }
+.note a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+
+/* The one action on the contact page. Given its own block so the button
+   is not inline in a paragraph, where its padding fights the line box. */
+.formAction {
+  margin-top: 18px;
+}
+
+.selfServe {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.selfServe a {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-spirit-line);
+  border-radius: var(--radius-spirit-control);
+  background: var(--color-spirit-paper);
+  color: var(--color-spirit-ink);
+  text-decoration: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.selfServe a:hover,
+.selfServe a:focus-visible {
+  border-color: var(--color-spirit-leaf);
+  background: var(--color-spirit-cream);
+}
+
+.selfServe strong {
+  color: var(--color-spirit-canopy);
+  font-size: 0.9375rem;
+}
+
+.selfServe span {
+  color: var(--color-spirit-muted);
+  font-size: 0.8125rem;
+  line-height: var(--leading-snug);
+}
+
+@media (max-width: 767px) {
+  .doc {
+    padding: 26px 20px 30px;
+    border-radius: var(--radius-spirit-control);
+  }
+
+  .toc ol { columns: 1; }
+  .selfServe { grid-template-columns: minmax(0, 1fr); }
+  .formAction a { width: 100%; justify-content: center; }
+
+  .section { margin-top: 28px; }
+  .section > h2 { font-size: 1.0625rem; }
+}

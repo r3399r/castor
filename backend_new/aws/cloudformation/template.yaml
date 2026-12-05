@@ -1,0 +1,653 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: "AWS::Serverless-2016-10-31"
+Description: castor deployment cloudformation script
+
+Globals:
+  Function:
+    Timeout: 30
+
+Parameters:
+  Project:
+    Type: String
+  TargetEnvr:
+    Type: String
+    Description: The target environment for API Gateway deployment.
+  SubDomain:
+    Type: String
+  Domain:
+    Type: String
+
+Conditions: 
+  IsProd: !Equals [ !Ref TargetEnvr, prod ]
+
+Resources:
+  #####################################################################
+  ##### Execution role scoped to this function only. Add narrowly  #####
+  ##### -scoped inline policies here as this function actually     #####
+  ##### needs them (e.g. sqs:SendMessage on one queue ARN) instead  #####
+  ##### of reusing a broad *FullAccess role shared across unrelated #####
+  ##### functions (housekeep, facebook, ...).                       #####
+  #####################################################################
+  ApiExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Project}-${TargetEnvr}-api-execution-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        # POST /question calls events:EnableRule on the Facebook auto-post
+        # rule after creating a question, to arm it -- only EnableRule,
+        # not DisableRule; that half only ever runs from FacebookFunction
+        # (see FacebookExecutionRole) once it runs out of questions to post.
+        - PolicyName: !Sub ${Project}-${TargetEnvr}-api-policy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - events:EnableRule
+                Resource: !Sub arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/${Project}-${TargetEnvr}-facebook
+              # Same shared logging queue the legacy backend and spica write
+              # request logs to -- "polaris" is that shared pipeline's own
+              # project name, not this stack's, so it's not ${Project}.
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource: !Sub arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:polaris-${TargetEnvr}-logger-queue
+              # POST /question/image/figure stores a cropped diagram that a
+              # question's HTML then points at. Scoped to questions/figures/
+              # because the bucket's policy grants public read on questions/*
+              # only -- a figure written anywhere else is unreadable by the
+              # browsers that have to display it.
+              #
+              # PutObject without DeleteObject on purpose: FacebookFunction
+              # cleans up the transient renders it makes under questions/,
+              # while a figure is referenced by a stored question for as long
+              # as that question exists, so this role has no reason to be
+              # able to remove one.
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource: !Sub arn:aws:s3:::${Project}-public-bucket/questions/figures/*
+              # POST /donation-batch/:id/evidence stores the proof a payout
+              # happened -- a transfer slip, the organisation's receipt, a
+              # thank-you letter -- which the public transparency page links
+              # to. Its own prefix, not questions/: that prefix is subject to
+              # cleanup passes over transient Facebook renders, and payout
+              # evidence has to outlive every one of them.
+              #
+              # DeleteObject here, unlike the figure grant above, because
+              # removing evidence is a designed admin action: the batch is
+              # still unpublished, the admin uploaded the wrong file, and the
+              # route deletes the row and the object together. Publishing
+              # freezes it -- the route refuses a delete once published, so
+              # this permission cannot reach a file the public page cites.
+              #
+              # NOTE: the bucket's *policy* grants anonymous read on
+              # questions/* only, and that policy is hand-maintained outside
+              # this template. Until it also covers donations/*, an uploaded
+              # file is stored correctly and answers 403 to every browser,
+              # with nothing logged anywhere.
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub arn:aws:s3:::${Project}-public-bucket/donations/*
+
+  RestApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: !Sub ${TargetEnvr}
+      EndpointConfiguration: REGIONAL
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Architectures: [arm64]
+      Handler: index.api
+      Runtime: nodejs24.x
+      FunctionName: !Sub ${Project}-${TargetEnvr}-api
+      Role: !GetAtt ApiExecutionRole.Arn
+      # Own bundle, deliberately separate from FacebookFunction's --
+      # they used to share dist/index.js, which meant this function's
+      # cold start had to load facebook.ts's require('@sparticuz/chromium')
+      # too. That package is `--external` (provided only by
+      # FacebookFunction's Chromium layer), so loading it here without
+      # the layer attached threw ImportModuleError on every invocation.
+      CodeUri: ../../dist/api
+      MemorySize: 256
+      Timeout: 30
+      Environment:
+        Variables:
+          ENVR: !Sub ${TargetEnvr}
+          PROJECT: !Sub ${Project}
+          DB_HOST:
+            Fn::ImportValue: !Sub celestial-studio-${TargetEnvr}-db-endpoint
+          DB_PWD: !Sub '{{resolve:ssm:mysql-${TargetEnvr}-${Project}-pwd}}'
+          DB_POOL_SIZE: '2'
+          # Beta mode: every paid feature is open to every signed-in
+          # user. Read by src/lib/beta.ts, which treats anything that is
+          # not exactly 'true' as off.
+          #
+          # A literal here and not an SSM parameter, unlike ECPAY_MODE
+          # below. 'true'/'false' is not a credential, and
+          # {{resolve:ssm:...}} resolves at stack-update time anyway --
+          # so SSM would buy no ability to flip this without a deploy,
+          # while adding a parameter that has to exist by hand or the
+          # whole stack fails to update.
+          #
+          # Flipping it is an edit plus a deploy of BOTH halves:
+          # NEXT_PUBLIC_BETA_MODE in .github/workflows/{dev,prod}.yml is
+          # this flag's frontend twin, and AGENTS.md records what each
+          # disagreement between them looks like.
+          BETA_MODE: 'true'
+          FIREBASE_ADMIN_KEY: !Sub '{{resolve:ssm:${Project}-firebase-admin-key}}'
+          LOGGER_QUEUE_URL: !Sub https://sqs.${AWS::Region}.amazonaws.com/${AWS::AccountId}/polaris-${TargetEnvr}-logger-queue
+          # POST /question/image transcribes an uploaded paper via Gemini.
+          # Same SSM parameter the legacy backend's preview endpoint reads
+          # -- one key, one place to rotate it.
+          # Same bucket FacebookFunction writes its post images to, under a
+          # different prefix. Read by src/lib/s3.ts, which throws a
+          # configured-error rather than writing to "undefined" if missing.
+          S3_BUCKET: !Sub ${Project}-public-bucket
+          GOOGLE_GENAI_API_KEY: !Sub '{{resolve:ssm:${Project}-google-genai-api-key}}'
+          # Pinned here rather than left to genai.ts's built-in default so
+          # that swapping models is a stack parameter change instead of a
+          # code change and rebuild.
+          GEMINI_MODEL: gemini-3.6-flash
+          # Only the final retry attempt uses this, and only after the
+          # primary has already answered 503. It has to be a *different*
+          # model to be worth anything: 503 UNAVAILABLE is per-model
+          # capacity, so re-asking the model that just refused is the
+          # weakest retry available. 3.5 is the nearest older stable flash
+          # -- same tier, separate capacity pool, and not a preview that
+          # could be retired underneath us.
+          GEMINI_FALLBACK_MODEL: gemini-3.5-flash
+          # ECPay recurring billing. The three credentials are a matched
+          # set with ECPAY_MODE below -- stage and production have
+          # different merchant ids and keys -- so they are changed
+          # together or not at all.
+          #
+          # Scoped by TargetEnvr, like mysql-${TargetEnvr}-${Project}-pwd
+          # above and unlike the single-environment keys beside it. Today
+          # there is only one stack, so these are all castor-prod-*; once
+          # a real test stack exists it gets its own parameters and a
+          # deploy of one environment cannot reach into the other's
+          # merchant account. Renaming them later, with live agreements
+          # already running against them, is the version of this change
+          # nobody wants to do.
+          ECPAY_MERCHANT_ID: !Sub '{{resolve:ssm:${Project}-${TargetEnvr}-ecpay-merchant-id}}'
+          ECPAY_HASH_KEY: !Sub '{{resolve:ssm:${Project}-${TargetEnvr}-ecpay-hash-key}}'
+          ECPAY_HASH_IV: !Sub '{{resolve:ssm:${Project}-${TargetEnvr}-ecpay-hash-iv}}'
+          # Which ECPay to talk to: 'stage' or 'production'. An SSM
+          # parameter and not !If [IsProd, ...] on purpose. dev.yml
+          # deploys to the prod *stack* deliberately (see AGENTS.md), so
+          # tying this to the stack name would make an ordinary dev
+          # deploy start charging real cards. The name says which stack,
+          # the value says which ECPay, and the two are independent:
+          # castor-prod-ecpay-mode holding 'stage' is the correct state
+          # until going live, not a mistake. Going live stays a separate,
+          # deliberate act with its own audit trail; src/lib/ecpay.ts
+          # defaults to stage for anything that is not exactly
+          # 'production'.
+          ECPAY_MODE: !Sub '{{resolve:ssm:${Project}-${TargetEnvr}-ecpay-mode}}'
+          # The origin a *browser* is sent back to. Derived from the same
+          # parameters as the CloudFront alias below rather than
+          # configured separately, so it cannot drift from the domain that
+          # actually serves the site. ECPay rejects an IP address, so this
+          # has to stay a domain name.
+          PUBLIC_BASE_URL: !If
+            - IsProd
+            - !Sub 'https://${SubDomain}.${Domain}'
+            - !Sub 'https://${SubDomain}-${TargetEnvr}.${Domain}'
+          # There is deliberately no ECPAY_CALLBACK_BASE_URL here, and
+          # its absence is the fix for a stack that would not deploy.
+          #
+          # ECPay's own servers must NOT be called back on the CloudFront
+          # domain above -- their integration notes require it: "若使用
+          # CDN，ReturnURL 要設成來源主機的網址", because a CDN changes the
+          # source IP and filters non-browser requests, so a
+          # server-to-server callback aimed at one can be refused or
+          # rewritten. The value therefore has to name the API Gateway
+          # stage, which can only be written as
+          # 'https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/...'
+          # -- and that makes this function depend on RestApi while SAM
+          # already makes RestApi depend on this function, since
+          # AWS::Serverless::Api generates a definition body with this
+          # function's ARN in its Lambda integration. CloudFormation
+          # rejects the whole stack:
+          #
+          #   Circular dependency between resources:
+          #   [CloudFrontDistribution, RestApiStage, RestApi,
+          #   ApiFunctionAnyRoutePermissionStage, Route53RecordSet,
+          #   ApiFunction, RestApiDeployment...]
+          #
+          # So the function reads its own API Gateway origin off the
+          # invocation event instead (src/middleware/apiOrigin.ts), which
+          # needs no deploy-time value at all. Setting
+          # ECPAY_CALLBACK_BASE_URL here still wins over that, so this
+          # remains the override point -- and becomes the normal path
+          # again the day the API gets a custom domain, which is a fixed
+          # name that does not reference the generated id.
+          #
+          # Getting this wrong is silent and expensive. For ATM and
+          # convenience-store payments the callback arrives days after the
+          # order, once the student has already paid cash at a counter, so
+          # a dropped notification means money taken and no access
+          # granted -- with nothing in our logs, because the request never
+          # arrived.
+      Events:
+        AnyRoute:
+          Type: Api
+          Properties:
+            RestApiId: !Ref RestApi
+            Path: /{proxy+}
+            Method: ANY
+
+  #####################################################################
+  ##### Facebook auto-post: polls for the oldest question that has  #####
+  ##### content but hasn't been posted yet, renders it to an image   #####
+  ##### via headless Chromium, and posts it to the FB page. Runs on  #####
+  ##### its own EventBridge schedule rather than every-request like  #####
+  ##### the API function -- disarms itself (State: DISABLED here,    #####
+  ##### then events:DisableRule when it runs dry) so it isn't        #####
+  ##### polling every 10 minutes with nothing to do; POST /question  #####
+  ##### re-arms it via events:EnableRule after creating a question.   #####
+  #####################################################################
+  FacebookExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Project}-${TargetEnvr}-facebook-execution-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: !Sub ${Project}-${TargetEnvr}-facebook-policy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub arn:aws:s3:::${Project}-public-bucket/*
+              - Effect: Allow
+                Action:
+                  - events:EnableRule
+                  - events:DisableRule
+                # Built from the rule's predictable name rather than
+                # !GetAtt EventBridgeFacebook.Arn -- that would make this
+                # role depend on the rule, the rule's Target depends on
+                # FacebookFunction, and FacebookFunction's Role depends
+                # back on this role, a circular dependency CloudFormation
+                # refuses to deploy.
+                Resource: !Sub arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/${Project}-${TargetEnvr}-facebook
+
+  ChromiumLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub ${Project}-${TargetEnvr}-chromium
+      ContentUri: ../../chromium-arm64.zip
+      CompatibleRuntimes:
+        - nodejs24.x
+      CompatibleArchitectures:
+        - arm64
+      RetentionPolicy: Delete
+
+  FacebookFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Architectures: [arm64]
+      Handler: index.facebook
+      Runtime: nodejs24.x
+      FunctionName: !Sub ${Project}-${TargetEnvr}-facebook
+      Role: !GetAtt FacebookExecutionRole.Arn
+      CodeUri: ../../dist/facebook
+      MemorySize: 1024
+      Timeout: 60
+      Layers:
+        - !Ref ChromiumLayer
+      Environment:
+        Variables:
+          ENVR: !Sub ${TargetEnvr}
+          PROJECT: !Sub ${Project}
+          DB_HOST:
+            Fn::ImportValue: !Sub celestial-studio-${TargetEnvr}-db-endpoint
+          DB_PWD: !Sub '{{resolve:ssm:mysql-${TargetEnvr}-${Project}-pwd}}'
+          DB_POOL_SIZE: '1'
+          S3_BUCKET: !Sub ${Project}-public-bucket
+          FB_PAGE_ID: '352343371286540'
+          FB_ACCESS_TOKEN: !Sub '{{resolve:ssm:${Project}-fb-access-token}}'
+
+  InvokePermissionFacebook:
+    Type: AWS::Lambda::Permission
+    DependsOn: [FacebookFunction]
+    Properties:
+      FunctionName: !Sub ${Project}-${TargetEnvr}-facebook
+      Action: 'lambda:InvokeFunction'
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt EventBridgeFacebook.Arn
+
+  EventBridgeFacebook:
+    Type: AWS::Events::Rule
+    DependsOn: [FacebookFunction]
+    Properties:
+      Name: !Sub ${Project}-${TargetEnvr}-facebook
+      ScheduleExpression: cron(*/3 * * * ? *)
+      State: DISABLED
+      Targets:
+        - Arn: !GetAtt FacebookFunction.Arn
+          Id: !Sub ${Project}-${TargetEnvr}-facebook
+
+  #####################################################################
+  ##### Daily housekeeping: trims reply/pending_reply so they don't  #####
+  ##### grow forever. Runs unconditionally on its own schedule (no    #####
+  ##### enable/disable dance like Facebook's) -- just DB access, no   #####
+  ##### extra AWS permissions needed beyond basic execution.          #####
+  #####################################################################
+  HousekeepExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Project}-${TargetEnvr}-housekeep-execution-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  HousekeepFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Architectures: [arm64]
+      Handler: index.housekeep
+      Runtime: nodejs24.x
+      FunctionName: !Sub ${Project}-${TargetEnvr}-housekeep
+      Role: !GetAtt HousekeepExecutionRole.Arn
+      CodeUri: ../../dist/housekeep
+      MemorySize: 256
+      Timeout: 30
+      Environment:
+        Variables:
+          ENVR: !Sub ${TargetEnvr}
+          PROJECT: !Sub ${Project}
+          DB_HOST:
+            Fn::ImportValue: !Sub celestial-studio-${TargetEnvr}-db-endpoint
+          DB_PWD: !Sub '{{resolve:ssm:mysql-${TargetEnvr}-${Project}-pwd}}'
+          DB_POOL_SIZE: '1'
+
+  InvokePermissionHousekeep:
+    Type: AWS::Lambda::Permission
+    DependsOn: [HousekeepFunction]
+    Properties:
+      FunctionName: !Sub ${Project}-${TargetEnvr}-housekeep
+      Action: 'lambda:InvokeFunction'
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt EventBridgeHousekeep.Arn
+
+  EventBridgeHousekeep:
+    Type: AWS::Events::Rule
+    DependsOn: [HousekeepFunction]
+    Properties:
+      Name: !Sub ${Project}-${TargetEnvr}-housekeep
+      ScheduleExpression: cron(5 20 * * ? *)
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt HousekeepFunction.Arn
+          Id: !Sub ${Project}-${TargetEnvr}-housekeep
+
+  #####################################################################
+  ##### Daily question-stat job: recomputes question-level stats     #####
+  ##### derived from reply history -- currently just the 5th-        #####
+  ##### percentile answer duration (question.duration_p5_ms) from    #####
+  ##### reply.duration_ms, named generically since more question-    #####
+  ##### level stats are expected to land here over time. cron(0 19   #####
+  ##### * * ? *) UTC = 03:00 Taiwan time, same reasoning as           #####
+  ##### Housekeep's schedule.                                        #####
+  #####################################################################
+  QuestionStatExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${Project}-${TargetEnvr}-question-stat-execution-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  QuestionStatFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Architectures: [arm64]
+      Handler: index.questionStat
+      Runtime: nodejs24.x
+      FunctionName: !Sub ${Project}-${TargetEnvr}-question-stat
+      Role: !GetAtt QuestionStatExecutionRole.Arn
+      CodeUri: ../../dist/questionStat
+      MemorySize: 256
+      Timeout: 60
+      Environment:
+        Variables:
+          ENVR: !Sub ${TargetEnvr}
+          PROJECT: !Sub ${Project}
+          DB_HOST:
+            Fn::ImportValue: !Sub celestial-studio-${TargetEnvr}-db-endpoint
+          DB_PWD: !Sub '{{resolve:ssm:mysql-${TargetEnvr}-${Project}-pwd}}'
+          DB_POOL_SIZE: '1'
+
+  InvokePermissionQuestionStat:
+    Type: AWS::Lambda::Permission
+    DependsOn: [QuestionStatFunction]
+    Properties:
+      FunctionName: !Sub ${Project}-${TargetEnvr}-question-stat
+      Action: 'lambda:InvokeFunction'
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt EventBridgeQuestionStat.Arn
+
+  EventBridgeQuestionStat:
+    Type: AWS::Events::Rule
+    DependsOn: [QuestionStatFunction]
+    Properties:
+      Name: !Sub ${Project}-${TargetEnvr}-question-stat
+      ScheduleExpression: cron(0 19 * * ? *)
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt QuestionStatFunction.Arn
+          Id: !Sub ${Project}-${TargetEnvr}-question-stat
+
+  #########################################
+  ##### Cloudfront and Route53 config #####
+  #########################################
+  Route53RecordSet:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneName: !Sub '${Domain}.'
+      Name: !If [IsProd, !Sub '${SubDomain}.${Domain}.', !Sub '${SubDomain}-${TargetEnvr}.${Domain}.']
+      Type: A
+      AliasTarget:
+        HostedZoneId: Z2FDTNDATAQYW2
+        DNSName: !GetAtt
+        - CloudFrontDistribution
+        - DomainName
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    DependsOn: [RestApi, S3Bucket]
+    Properties:
+      DistributionConfig:
+        Aliases: [!If [IsProd, !Sub '${SubDomain}.${Domain}', !Sub '${SubDomain}-${TargetEnvr}.${Domain}']]
+        Origins:
+        - DomainName: !Select [1, !Split ["//", !GetAtt S3Bucket.WebsiteURL]]
+          Id: S3-hosted-website-ID
+          CustomOriginConfig:
+            OriginProtocolPolicy: http-only
+        - DomainName: !Sub '${RestApi}.execute-api.${AWS::Region}.amazonaws.com'
+          Id: !Sub ${Project}-${TargetEnvr}-ApiEndpoint-ID
+          OriginPath: !Sub /${TargetEnvr}
+          CustomOriginConfig:
+            HTTPPort: 80
+            HTTPSPort: 443
+            OriginKeepaliveTimeout: 5
+            OriginProtocolPolicy: https-only
+        Enabled: 'true'
+        HttpVersion: http2
+        DefaultRootObject: index.html
+        DefaultCacheBehavior:
+          AllowedMethods: [ "GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"]
+          TargetOriginId: S3-hosted-website-ID
+          # Nothing in this distribution compressed anything before, so
+          # every visitor downloaded index.html at 75KB rather than 14KB
+          # and the homepage's JS at 695KB rather than 221KB. CloudFront
+          # only compresses when the viewer sends Accept-Encoding and the
+          # content type is compressible, so this is safe to set here.
+          Compress: true
+          ForwardedValues:
+            QueryString: 'false'
+            Cookies:
+              Forward: none
+          ViewerProtocolPolicy: redirect-to-https
+          # Deliberately uncached. This behavior serves index.html and the
+          # rest of the export, whose paths do not change between
+          # releases, and deploy.sh runs no CloudFront invalidation -- any
+          # TTL here would keep serving the previous release's HTML for
+          # that long. The files that ARE safe to cache are the hashed
+          # ones under /_next/static/*, which have their own behavior.
+          DefaultTTL: 0
+          MinTTL: 0
+          MaxTTL: 0
+        # Ordered deliberately: CloudFront uses the FIRST pattern in this
+        # list that matches, not the most specific one, so /api/info/*
+        # has to precede /api/*.
+        CacheBehaviors:
+        - PathPattern: /_next/static/*
+          # Static assets: no reason to accept a body or a mutation here.
+          AllowedMethods: [ "GET", "HEAD" ]
+          Compress: true
+          TargetOriginId: S3-hosted-website-ID
+          ForwardedValues:
+            QueryString: 'false'
+            Cookies:
+              Forward: none
+          ViewerProtocolPolicy: redirect-to-https
+          # Next.js puts a content hash in every filename under here, so a
+          # changed file is a different URL and a cached entry can never
+          # go stale -- this is the one place in the site where a long TTL
+          # costs nothing. The origin sends max-age=31536000, immutable
+          # (see deploy.sh); these bounds exist to let CloudFront honour
+          # it instead of capping it at MaxTTL: 0 as before.
+          MinTTL: 0
+          DefaultTTL: 86400
+          MaxTTL: 31536000
+        - PathPattern: /api/info/*
+          AllowedMethods: [ "GET", "HEAD", "OPTIONS" ]
+          Compress: true
+          ForwardedValues:
+            # No Authorization here, unlike /api/* below, so that a TTL
+            # can be turned on without handing one viewer's response to
+            # another. Note this drops the header on the way to the
+            # origin as well, not just out of the cache key: NOTHING
+            # mounted under /api/info may read it. Every route there is
+            # public today (health check, plan prices, catalogue counts,
+            # popular list) and an authenticated one would belong
+            # somewhere else anyway. requestLogger also stops seeing
+            # x-api-version on these paths, which is a log field only.
+            QueryString: true
+          TargetOriginId: !Sub ${Project}-${TargetEnvr}-ApiEndpoint-ID
+          ViewerProtocolPolicy: redirect-to-https
+          # Catalogue counts, plan prices and the popular list: public,
+          # per-nobody, and slow-moving. Caching them makes the number of
+          # Lambda invocations a function of the TTL instead of a function
+          # of traffic -- one per entry, per edge location, per five
+          # minutes, however many people load the landing page.
+          #
+          # This does NOT affect how quickly a new release shows up: the
+          # HTML, and everything else the export produces, is served by
+          # the default behavior at TTL 0 with a no-cache header. What
+          # goes stale here is the data inside the page -- a question
+          # added, or a plan price changed, takes up to five minutes to
+          # appear. Keep this short for that reason.
+          MinTTL: 0
+          DefaultTTL: 300
+          MaxTTL: 300
+        - PathPattern: /api/*
+          AllowedMethods: [ "GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"]
+          Compress: true
+          ForwardedValues:
+            Headers: [ "Authorization", "Accept" ]
+            QueryString: true
+          TargetOriginId: !Sub ${Project}-${TargetEnvr}-ApiEndpoint-ID
+          ViewerProtocolPolicy: redirect-to-https
+          # Stays uncached, and must: these paths answer per user and have
+          # to be current. Authorization is in the cache key above only so
+          # that a TTL introduced here later cannot hand one user's
+          # response to another.
+          DefaultTTL: 0
+          MinTTL: 0
+          MaxTTL: 0
+        PriceClass: PriceClass_200
+        ViewerCertificate:
+          AcmCertificateArn: arn:aws:acm:us-east-1:278497686406:certificate/8914c993-68c7-4e06-b741-def8fc0270ba
+          MinimumProtocolVersion: TLSv1
+          SslSupportMethod: sni-only
+  ####################################
+  ##### S3 Bucket and its policy #####
+  ####################################
+  S3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub ${Project}-${TargetEnvr}-y
+      WebsiteConfiguration:
+        ErrorDocument: index.html
+        IndexDocument: index.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+  S3BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: [S3Bucket]
+    Properties:
+      Bucket: !Ref S3Bucket
+      PolicyDocument: !Join
+      - ''
+      - - '{
+            "Version": "2012-10-17",
+            "Id": "PolicyForCloudFrontPrivateContent",
+            "Statement": [
+                {
+                    "Sid": "Allow-OAI-Access-To-Bucket",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:GetObject",
+                    "Resource": "'
+        - !GetAtt S3Bucket.Arn
+        - '/*"
+                }
+            ]
+          }'
+
+Outputs:
+  ApiEndpoint:
+    Value: !Sub https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/${TargetEnvr}
+  CustomDomainEndpoint:
+    Value: !If [IsProd, !Sub 'https://${SubDomain}.${Domain}', !Sub 'https://${SubDomain}-${TargetEnvr}.${Domain}']

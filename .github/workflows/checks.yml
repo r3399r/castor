@@ -1,0 +1,133 @@
+# The checks that run before a deploy, defined once and called by both dev.yml
+# and prod.yml. Nothing here needs AWS credentials or a database, and that is
+# the point: it is a separate job that `needs` gates the deploy on, so a
+# release either stops before it has touched anything or runs to the end.
+#
+# A reusable workflow rather than copied into both files -- two copies of a
+# gate drift, and the half that drifts is always the one guarding production.
+#
+# The regression suite is deliberately absent. It needs a MySQL service
+# container with the schema loaded, which is its own change -- so what this
+# gate proves is narrower than "the tests pass".
+name: Checks
+
+on:
+  workflow_call:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      # Not `npm install`: a lock file that does not match package.json should
+      # fail here rather than resolve to something nobody has run locally.
+      # One install covers both halves -- this is an npm workspaces monorepo
+      # with a single root lock file.
+      - name: Install dependencies
+        run: npm ci
+
+      # deploy.sh runs this too, via `pre:deploy`. It is here as well because
+      # there it runs after the AWS credentials are configured, and this is the
+      # cheapest signal in the pipeline.
+      - name: Typecheck the backend
+        run: npm run typecheck -w backend_new
+
+      - name: Run the backend unit tests
+        run: npm run test:unit -w backend_new
+
+      # The generated API document, regenerated here and compared with the
+      # committed one. It is what clients are typed from, so a stale one is a
+      # wrong type that compiles -- which is exactly what the hand-written
+      # types in the deleted packages/shared turned out to be, and nothing else
+      # in this pipeline would notice.
+      - name: Check the OpenAPI document matches the routes
+        run: |
+          npm run openapi -w backend_new
+          if ! git diff --exit-code -- backend_new/openapi.json; then
+            echo "::error file=backend_new/openapi.json::Out of date. Run 'npm run openapi' in backend_new and commit the result."
+            exit 1
+          fi
+
+      # The one defect class typecheck and tests are blind to by construction.
+      #
+      # A type literal as an api* helper's type argument is a response shape
+      # written beside the API instead of generated from it. It compiles
+      # perfectly and proves nothing: the copy is connected to nothing, so a
+      # rename in the zod schema reaches neither it nor any test. That is how
+      # it survives review -- every gate stays green. AGENTS.md states the
+      # rule ("Response types are generated, not written"); prose alone did
+      # not hold, and 14 of these had accumulated by 2026-11-21.
+      #
+      # The fix at a call site is an `Ok<'operationId'>` alias in
+      # webapp/types/api.ts. A narrowing the UI renders may stay local, as
+      # `Option` does in the admin question screen -- just not as the fetch's
+      # own type.
+      #
+      # Deliberately narrow: it catches this one syntax, not every hand-written
+      # type. A named type that restates a schema (as `SpeciesDto` did) still
+      # needs review to spot.
+      - name: Check no API response type is written by hand
+        run: |
+          if matches=$(grep -rnE 'api(Fetch|Post|Put|Delete)<[[:space:]]*\{' webapp --include='*.ts' --include='*.tsx'); then
+            echo "::error::API response type written by hand. Alias the generated type from webapp/types/api.ts instead:"
+            echo "$matches"
+            exit 1
+          fi
+
+      # One version number for the release, in the root package.json.
+      #
+      # It is not decoration: webapp/lib/api.ts sends it as `x-api-version`
+      # and requestLogger.ts writes it into every log line, so it is how a
+      # report from a user gets tied to a build. deploy.sh ships the webapp
+      # and the backend in one run, so one number names both -- which is
+      # exactly what two numbers could not do. They were 1.0.0 and 0.1.0,
+      # and the backend's was read by nothing at all.
+      #
+      # A `version` in either workspace is what brings the second number
+      # back, so this fails on the field rather than on the two values
+      # disagreeing: by the time they disagree, the log has already been
+      # wrong for a release. Bumping is `npm version <v> --no-git-tag-version`
+      # at the root, which rewrites package-lock.json too -- the lock mirrors
+      # workspace versions, so a bump that skips it fails `npm ci` above.
+      - name: Check the version lives only in the root package.json
+        run: |
+          if matches=$(grep -nE '^[[:space:]]*"version":' webapp/package.json backend_new/package.json); then
+            echo "::error::A workspace declares its own version. The release has one number, in the root package.json:"
+            echo "$matches"
+            exit 1
+          fi
+          if ! grep -qE '^[[:space:]]*"version":' package.json; then
+            echo "::error file=package.json::No version field. The root package.json holds the one version number for the release."
+            exit 1
+          fi
+
+      # The growth-bonus arithmetic the box screen states before an investment.
+      # It is written twice on purpose -- the server grants, the client states
+      # -- so what these pin is the rounding.
+      - name: Run the webapp unit tests
+        run: npm run test -w webapp
+
+      # The other half of the OpenAPI gate: the webapp's types are generated
+      # from that document, so this is what proves the document and the code
+      # that consumes it still agree. `pretypecheck` regenerates
+      # webapp/types/openapi.d.ts first -- it is not in git -- so this also
+      # proves that hook works on a clean checkout.
+      #
+      # It runs before the deploy job because of the deploy ORDER: deploy.sh
+      # releases the backend first and builds the webapp second, so a type
+      # error that only `next build` catches leaves a released backend with no
+      # matching webapp.
+      #
+      # `next-env.d.ts` is absent on a fresh checkout (gitignored, written by
+      # `next dev` and `next build`). Nothing here needs it today, but it is
+      # what types a static asset import, so the first `import x from
+      # './x.png'` would fail here while passing locally.
+      - name: Typecheck the webapp
+        run: npm run typecheck -w webapp

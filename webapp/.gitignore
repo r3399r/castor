@@ -1,28 +1,17 @@
-# Logs
-logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-node_modules
-dist
-dist-ssr
-*.local
-
-# Editor directories and files
-.vscode/*
-!.vscode/extensions.json
-.idea
-.DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
-
-src/model/backend
-src/constant/backend
+/node_modules
+.next/
+/out/
 .env
+.env*.local
+*.tsbuildinfo
+next-env.d.ts
+
+# Generated from ../backend_new/openapi.json by `npm run api:types`, which
+# the postinstall, predev, prebuild and pretypecheck hooks run for you.
+# Out of git for the same reason next-env.d.ts above is: the document it
+# derives from is the committed artifact, so a copy here would be a second
+# thing that can go stale, and a 6800-line diff on every route change.
+/types/openapi.d.ts
+
+# Written by `npm run test:coverage`.
+/coverage
