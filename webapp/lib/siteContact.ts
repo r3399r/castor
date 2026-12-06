@@ -63,17 +63,19 @@ export const SUPPORT_REPLY_WINDOW = '3 個工作日'
  * -- the webapp is a static export, so a notice written here would
  * change only on a deploy, and this one moves faster than releases do.
  *
- * A photo permalink, because the announcement is an image post. A
- * `/<page>/posts/<id>` or `/share/p/<id>` link to the same post would
- * serve as well; what must not go here is the URL the composer leaves
- * in the address bar after publishing.
+ * A `/share/p/` link, the one Facebook's own share box hands out. It
+ * reaches the post without the login overlay a `/photo/?fbid=...`
+ * permalink shows a signed-out reader, which matters because most
+ * people who meet this dialog are not in a Facebook session. A
+ * `/<page>/posts/<id>` link would serve as well; what must not go here
+ * is the URL the composer leaves in the address bar after publishing.
  *
  * Changing this constant **is a webapp deploy** -- `next build` inlines
  * it into the export. That is the whole reason the dialog says as little
  * as it can and sends the reader to the post for the rest.
  */
 export const BETA_ANNOUNCEMENT_URL =
-  'https://www.facebook.com/photo/?fbid=122237658752335679&set=a.122102997986335679'
+  'https://www.facebook.com/share/p/1CSMApGAWn/'
 
 /**
  * The Threads account, offered beside the Facebook page for the same
