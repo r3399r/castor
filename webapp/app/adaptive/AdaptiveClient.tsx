@@ -5,7 +5,13 @@ import type { KeyboardEvent } from 'react'
 import { Goal, BookOpenText, Brain, Coins, FunnelPlus, NotebookPen } from 'lucide-react'
 import { ApiError, apiFetch, apiPost } from '@/lib/api'
 import { resolvePracticeAccess } from '@/lib/beta'
-import { SUPPORT_FORM_URL, SUPPORT_REPLY_WINDOW } from '@/lib/siteContact'
+import {
+  BETA_ANNOUNCEMENT_URL,
+  SUPPORT_FORM_URL,
+  SUPPORT_REPLY_WINDOW,
+  THREADS_HANDLE,
+  THREADS_URL,
+} from '@/lib/siteContact'
 import { useAuth } from '@/contexts/AuthContext'
 import { readableAnswer } from '@/lib/answerDisplay'
 import { blankNumbersFromPassage } from '@/lib/questionBlank'
@@ -1782,22 +1788,47 @@ export default function AdaptiveClient({
               智慧練習目前還在封閉測試，抽題與作答只開放給封測名單中的帳號。
               你的帳號還不在名單上，其他功能都可以照常使用。
             </p>
+            {/* The announcement post is the primary action, not the
+                contact form: what beta opens and how to ask to join is
+                maintained there, so it can change without a webapp
+                deploy (this dialog's text cannot -- the export inlines
+                it). Threads is named beside it because it is the same
+                person at the other end, for anyone who does not use
+                Facebook, and the form stays as an inline link rather
+                than disappearing -- it is still the channel /contact,
+                /terms and /privacy point at. */}
             <p className="w-full text-sm text-black-500">
-              想加入封測，請用下面的聯絡表單告訴我們；表單會帶上你登入的 Google 帳號，
-              我們會在 {SUPPORT_REPLY_WINDOW}內回覆。
+              封測的開放範圍與報名方式都寫在粉絲專頁的公告裡，看完照著上面的方式
+              私訊粉絲專頁就可以報名。不方便用 Facebook 的話，也可以在 Threads 私訊{' '}
+              <a
+                className="underline"
+                href={THREADS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                @{THREADS_HANDLE}
+              </a>
+              ，或改用{' '}
+              <a
+                className="underline"
+                href={SUPPORT_FORM_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                聯絡表單
+              </a>
+              （{SUPPORT_REPLY_WINDOW}內回覆）。
             </p>
             <div className="flex w-full flex-col gap-3 sm:flex-row">
-              {SUPPORT_FORM_URL && (
-                <a
-                  className="sp-button sp-button--primary sp-button--md flex-1"
-                  href={SUPPORT_FORM_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => setShowBetaGate(false)}
-                >
-                  申請加入封測
-                </a>
-              )}
+              <a
+                className="sp-button sp-button--primary sp-button--md flex-1"
+                href={BETA_ANNOUNCEMENT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setShowBetaGate(false)}
+              >
+                看封測公告
+              </a>
               <Button
                 variant="secondary"
                 onClick={() => setShowBetaGate(false)}
