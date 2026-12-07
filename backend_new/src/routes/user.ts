@@ -61,17 +61,6 @@ export const userPointsBodySchema = z.object({
     .refine((value) => value !== 0, { message: 'delta must not be 0' }),
 });
 
-/**
- * The closed-beta whitelist, as the admin table toggles it.
- *
- * A bare boolean rather than a grant with a length, unlike
- * userSubscriptionBodySchema above: an invite is not a period, it is
- * withdrawn by hand or made irrelevant by BETA_MODE coming off.
- */
-export const userBetaBodySchema = z.object({
-  beta: z.boolean(),
-});
-
 export const userSubscriptionBodySchema = z.object({
   active: z.boolean(),
   plan: z.string().min(1).max(32).optional(),
@@ -95,11 +84,6 @@ export const userSchema = z.object({
   avatar: z.string().nullable(),
   totalPoints: z.number().int().describe('Spendable balance; decreases when spent'),
   lifetimePoints: z.number().int().describe('Only ever increases; the leaderboard ranks on this'),
-  beta: z
-    .boolean()
-    .describe(
-      'On the closed-beta whitelist. While the API runs with BETA_MODE on, only these users may draw questions or submit answers; outside beta the field is reported but not enforced'
-    ),
   lastLoginAt: z.string().nullable().describe('ISO 8601'),
   createdAt: z.string().nullable().describe('ISO 8601'),
   updatedAt: z.string().nullable().describe('ISO 8601'),
@@ -117,7 +101,6 @@ const toUserDto = (row: {
   avatar: string | null;
   totalPoints: number;
   lifetimePoints: number;
-  beta: boolean;
   lastLoginAt: Date | null;
   createdAt: Date | null;
   updatedAt: Date | null;
@@ -129,7 +112,6 @@ const toUserDto = (row: {
   avatar: row.avatar,
   totalPoints: row.totalPoints,
   lifetimePoints: row.lifetimePoints,
-  beta: row.beta,
   lastLoginAt: row.lastLoginAt?.toISOString() ?? null,
   createdAt: row.createdAt?.toISOString() ?? null,
   updatedAt: row.updatedAt?.toISOString() ?? null,
@@ -208,8 +190,6 @@ export const getUserHistoryResponseSchema = z.object({
 
 export const putUserSubscriptionResponseSchema = subscriptionBillingSchema;
 
-export const putUserBetaResponseSchema = userSchema.pick({ beta: true });
-
 export const putUserPointsResponseSchema = z.object({
   totalPoints: z.number().int(),
   lifetimePoints: z.number().int(),
@@ -284,21 +264,6 @@ const putSubscriptionDoc = describeRoute({
       content: { 'application/json': { schema: resolver(putUserSubscriptionResponseSchema) } },
     },
     400: { description: 'Malformed body' },
-    403: { description: 'Not an admin' },
-    404: { description: 'No such user' },
-  },
-});
-
-const putBetaDoc = describeRoute({
-  summary: "Add or remove a user from the closed-beta whitelist (admin)",
-  description:
-    "The only way onto the list. While the API runs with BETA_MODE on, a user without `beta` gets 403 BETA_ACCESS_REQUIRED from GET /api/question/adaptive and POST /api/reply -- so this is what turns a signed-up account into one that can actually practise. Idempotent in both directions. The flag reaches a signed-in client through POST /api/user/sync, which is read once per sign-in: a user toggled mid-session sees the change after a reload, and the gate above is what actually enforces it either way.",
-  tags: ['user', 'admin'],
-  responses: {
-    200: {
-      description: 'The resulting whitelist state',
-      content: { 'application/json': { schema: resolver(putUserBetaResponseSchema) } },
-    },
     403: { description: 'Not an admin' },
     404: { description: 'No such user' },
   },
@@ -675,37 +640,6 @@ export const user = new Hono<UserEnv>()
       } satisfies z.infer<typeof putUserSubscriptionResponseSchema>);
     }
   )
-  /**
-   * Adds a user to the closed-beta whitelist, or takes them off it.
-   * Admin only.
-   *
-   * The invite list is the whole of the beta gate -- see
-   * `hasPracticeAccess` in src/lib/beta.ts -- so this is deliberately
-   * not something a user can call on themselves: that would make the
-   * gate decorative in the same way a self-granted subscription would.
-   *
-   * A plain write rather than setSubscription's find-then-branch, so it
-   * is idempotent by construction: setting what is already set is one
-   * UPDATE that changes nothing. No ledger row either, unlike
-   * /:id/points below -- there is no invariant to reconcile, and the
-   * column is the state.
-   */
-  .put('/:id/beta', requireAdmin, putBetaDoc, zValidator('json', userBetaBodySchema), async (c) => {
-    const db = c.get('db');
-    const id = Number(c.req.param('id'));
-    const { beta } = c.req.valid('json');
-    console.log(`PUT /api/user/${id}/beta beta=${beta}`);
-
-    const [found] = await db.select().from(userTable).where(eq(userTable.id, id));
-    if (found === undefined) throw new NotFoundError(`user ${id} not found`);
-
-    await db
-      .update(userTable)
-      .set({ beta, updatedAt: new Date() })
-      .where(eq(userTable.id, id));
-
-    return c.json({ beta } satisfies z.infer<typeof putUserBetaResponseSchema>);
-  })
   /**
    * Moves a user's point balance by hand. A testing affordance: there is
    * no way to earn points except by answering questions, which makes any

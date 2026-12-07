@@ -280,11 +280,6 @@ export const userTable = mysqlTable('user', {
   totalPoints: int('total_points', { unsigned: true }).notNull().default(0),
   // Only ever increases; leaderboard ranks on this, not totalPoints.
   lifetimePoints: int('lifetime_points', { unsigned: true }).notNull().default(0),
-  // Closed-beta whitelist: while BETA_MODE is on, only these users may
-  // draw or answer questions. Read through hasPracticeAccess in
-  // src/lib/beta.ts rather than directly, so the "outside beta this
-  // column means nothing" half of the rule has one definition.
-  beta: boolean('beta').notNull().default(false),
   lastLoginAt: datetime('last_login_at', { mode: 'date', fsp: 3 }),
   createdAt: datetime('created_at', { mode: 'date', fsp: 3 }),
   updatedAt: datetime('updated_at', { mode: 'date', fsp: 3 }),

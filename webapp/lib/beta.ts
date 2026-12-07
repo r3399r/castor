@@ -88,33 +88,3 @@ export function resolveSubscriberOnly(
   return subscription.entitled
 }
 
-/**
- * Whether this user may draw questions and answer them.
- *
- * The closed-beta invite list, as a gated screen should read it. Same
- * three-state contract as `resolveEntitlement` above and for the same
- * reason -- `null` is "not known yet", because `user.beta` arrives with
- * the POST /user/sync response and a screen that treated null as
- * "locked" would flash the invite notice at an invited user on every
- * page load.
- *
- * `true` outside beta without waiting for sync: the column is not
- * enforced then, so there is nothing to wait for. That direction
- * matters more than it looks -- the opposite phrasing would lock
- * everyone out of practice the moment beta ended, which is the failure
- * `hasPracticeAccess` in `backend_new/src/lib/beta.ts` exists to avoid
- * on the server. The two must agree; if this one is wrong the screen
- * and the 403 disagree, which is the mismatch AGENTS.md describes.
- *
- * Note that beta is the *opposite* way round for practice and for the
- * paid features: beta opens everything in `resolveEntitlement` to
- * everyone and closes practice to all but the list. A screen that needs
- * both asks both.
- */
-export function resolvePracticeAccess(
-  user: { beta: boolean } | null,
-): boolean | null {
-  if (!isBetaMode()) return true
-  if (user === null) return null
-  return user.beta
-}

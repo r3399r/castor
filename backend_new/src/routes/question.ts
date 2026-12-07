@@ -1118,7 +1118,7 @@ const countDoc = describeRoute({
 const adaptiveDoc = describeRoute({
   summary: 'Questions to practise next',
   description:
-    "Behind requireUser and, while BETA_MODE is on, the closed-beta invite list -- a signed-in user without `beta` gets 403 `BETA_ACCESS_REQUIRED` here and on POST /api/reply, which is the pair beta gates. On top of the group's adminAuth. Chooses by the caller's per-concept mastery, avoids what they have just seen, and marks each one pending so a second fetch before the answer lands does not hand out different work. **Every answer comes back masked** -- bullets of the same length -- because the caller has not answered yet; the history and review endpoints send the real key, this one must not.",
+    "Behind requireUser, on top of the group's adminAuth. Chooses by the caller's per-concept mastery, avoids what they have just seen, and marks each one pending so a second fetch before the answer lands does not hand out different work. **Every answer comes back masked** -- bullets of the same length -- because the caller has not answered yet; the history and review endpoints send the real key, this one must not.",
   tags: ['question'],
   responses: {
     200: {
@@ -1127,7 +1127,6 @@ const adaptiveDoc = describeRoute({
     },
     400: { description: 'subjectId missing, a malformed id list, or a count beyond 50' },
     401: { description: 'No valid identity' },
-    403: { description: 'Signed in but not on the closed-beta whitelist (BETA_ACCESS_REQUIRED)' },
   },
 });
 
