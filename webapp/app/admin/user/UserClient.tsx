@@ -18,7 +18,6 @@ import SortableTh, { type SortDirection } from '@/components/SortableTh'
 import type {
   AdminUser,
   GetUserListResponse,
-  PutUserBetaResponse,
   PutUserPointsResponse,
   PutUserSubscriptionResponse,
 } from '@/types/api'
@@ -28,8 +27,8 @@ import type {
 // subscription and the points reply) typechecked green while proving
 // nothing about what the server sends -- the lesson recorded in
 // AGENTS.md. Aliasing the generated types is also what makes a column
-// added to the user DTO, such as `beta`, a compile error here rather
-// than a silent absence.
+// added to the user DTO a compile error here rather than a silent
+// absence.
 
 // A testing affordance, so the amounts are the ones worth typing once:
 // enough to redeem something, and enough to not bother again for a while.
@@ -49,10 +48,10 @@ const formatDateTime = (value: string | null) =>
 /**
  * Breaks a four-character button label after the second character.
  *
- * The action column holds three buttons side by side; on one line they
+ * The action column holds two buttons side by side; on one line they
  * push the table wider than the viewport. The break is written out
  * rather than left to the browser because every label here is verb +
- * noun (加入／封測), and a width-driven wrap would sometimes split it
+ * noun (開通／訂閱), and a width-driven wrap would sometimes split it
  * 3+1. `處理中…` breaks the same way so the button keeps its height
  * while the request is in flight.
  */
@@ -77,7 +76,6 @@ const twoLines = (label: string) => (
 
 export default function UserClient() {
   const [users, setUsers] = useState<AdminUser[] | null>(null)
-  const [betaTogglingId, setBetaTogglingId] = useState<number | null>(null)
   const [togglingId, setTogglingId] = useState<number | null>(null)
   const [adjustAmount, setAdjustAmount] = useState(100)
   const [adjustingId, setAdjustingId] = useState<number | null>(null)
@@ -114,38 +112,6 @@ export default function UserClient() {
       setError(`無法切換 ${user.email ?? user.id} 的訂閱狀態。`)
     } finally {
       setTogglingId(null)
-    }
-  }
-
-  /**
-   * Adds one user to the closed-beta whitelist, or takes them off it.
-   *
-   * This is the only way onto the list, and while the API runs with
-   * BETA_MODE on it is what decides whether an account can draw
-   * questions and submit answers at all -- so the table says 封測 rather
-   * than anything subtler, and the state is a badge like the
-   * subscription one beside it.
-   *
-   * Patches the row from the response for the same reason
-   * toggleSubscription does. One caveat worth knowing before asking a
-   * user to retry: the flag reaches their browser through POST
-   * /user/sync, which runs once per sign-in, so someone invited while
-   * they have /adaptive open sees it after a reload.
-   */
-  const toggleBeta = async (user: AdminUser) => {
-    setBetaTogglingId(user.id)
-    setError(null)
-    try {
-      const next = await apiPut<PutUserBetaResponse>(`user/${user.id}/beta`, {
-        beta: !user.beta,
-      })
-      setUsers((prev) =>
-        (prev ?? []).map((u) => (u.id === user.id ? { ...u, beta: next.beta } : u))
-      )
-    } catch {
-      setError(`無法切換 ${user.email ?? user.id} 的封測名單狀態。`)
-    } finally {
-      setBetaTogglingId(null)
     }
   }
 
@@ -222,26 +188,16 @@ export default function UserClient() {
   }
 
   /**
-   * The three writes, rendered identically in the table's 操作 column and
+   * The two writes, rendered identically in the table's 操作 column and
    * at the foot of each card. `stretch` is the only difference: in a card
    * they share the full width, in a table cell they stay button-sized.
    *
    * The labels state what the click will do, not what the user currently
-   * is -- the 是/否 pills already say that, and a button reading 封測
+   * is -- the 是/否 pill already says that, and a button reading 訂閱
    * would be ambiguous about which way it goes.
    */
   const actions = (user: AdminUser, stretch = false) => (
     <div className={`flex items-start gap-2 ${stretch ? 'w-full' : ''}`}>
-      <button
-        type="button"
-        onClick={() => toggleBeta(user)}
-        disabled={betaTogglingId === user.id}
-        className={`${actionButton} ${stretch ? 'flex-1' : ''}`}
-      >
-        {twoLines(
-          betaTogglingId === user.id ? '處理中…' : user.beta ? '移出封測' : '加入封測'
-        )}
-      </button>
       <button
         type="button"
         onClick={() => toggleSubscription(user)}
@@ -283,7 +239,7 @@ export default function UserClient() {
     <div className="pb-page-bottom">
       <PageHeader title="使用者管理" />
 
-      {/* The ten columns need roughly 1100px to read without wrapping;
+      {/* The nine columns need roughly 1000px to read without wrapping;
           below md the same rows are rendered as cards instead, rather
           than left to scroll sideways. Only one of the two is ever in
           the layout, so no row is announced twice. */}
@@ -295,7 +251,6 @@ export default function UserClient() {
               <SortableTh label="Email" column="email" activeColumn={sortColumn} direction={sortDirection} onSort={handleSort} />
               <SortableTh label="名稱" column="name" activeColumn={sortColumn} direction={sortDirection} onSort={handleSort} />
               <th className="px-4 py-3">大頭貼</th>
-              <th className="px-4 py-3">封測</th>
               <th className="px-4 py-3">訂閱</th>
               {/* Two columns, because the two figures answer different
                   questions and move differently: a credit raises both, a
@@ -303,17 +258,17 @@ export default function UserClient() {
               <th className="px-4 py-3 text-right">目前點數</th>
               <th className="px-4 py-3 text-right">累計點數</th>
               <SortableTh label="最後登入時間" column="lastLoginAt" activeColumn={sortColumn} direction={sortDirection} onSort={handleSort} />
-              {/* Both writes live here rather than beside the badge each
-                  one flips: the 封測 and 訂閱 columns are read at a glance
-                  down the page, and a button in the middle of that scan
-                  is both a wider column and a thing to mis-click. */}
+              {/* Both writes live here rather than beside the badge one
+                  of them flips: the 訂閱 column is read at a glance down
+                  the page, and a button in the middle of that scan is
+                  both a wider column and a thing to mis-click. */}
               <th className="px-4 py-3">操作</th>
             </tr>
           </thead>
           <tbody>
             {(users ?? []).length === 0 && (
               <tr>
-                <td colSpan={10} className="px-4 py-8 text-center text-black-300">
+                <td colSpan={9} className="px-4 py-8 text-center text-black-300">
                   尚無使用者
                 </td>
               </tr>
@@ -339,9 +294,6 @@ export default function UserClient() {
                   ) : (
                     <span className="text-black-300">-</span>
                   )}
-                </td>
-                <td className="px-4 py-3">
-                  <StatusPill on={user.beta} />
                 </td>
                 <td className="px-4 py-3">
                   <StatusPill on={user.subscription.active} />
@@ -413,12 +365,6 @@ export default function UserClient() {
               </div>
 
               <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <dt className="text-black-500">封測</dt>
-                  <dd>
-                    <StatusPill on={user.beta} />
-                  </dd>
-                </div>
                 <div className="flex items-center justify-between gap-2">
                   <dt className="text-black-500">訂閱</dt>
                   <dd>

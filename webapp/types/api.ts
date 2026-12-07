@@ -194,7 +194,6 @@ export type GetUserStatsResponse = Ok<'getApiUserStats'>
 /** One subject's mastery breakdown, as GET /api/user/stats lists it. */
 export type StatsSubject = GetUserStatsResponse[number]
 export type PostUserSyncResponse = Ok<'postApiUserSync'>
-export type PutUserBetaResponse = Ok<'putApiUserByIdBeta'>
 export type PutUserPointsResponse = Ok<'putApiUserByIdPoints'>
 export type PutUserSubscriptionResponse = Ok<'putApiUserByIdSubscription'>
 

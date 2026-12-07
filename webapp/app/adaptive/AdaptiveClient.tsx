@@ -3,16 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { Goal, BookOpenText, Brain, Coins, FunnelPlus, NotebookPen } from 'lucide-react'
-import { ApiError, apiFetch, apiPost } from '@/lib/api'
-import { resolvePracticeAccess } from '@/lib/beta'
-import {
-  BETA_ANNOUNCEMENT_URL,
-  SUPPORT_FORM_URL,
-  SUPPORT_REPLY_WINDOW,
-  THREADS_HANDLE,
-  THREADS_URL,
-} from '@/lib/siteContact'
-import { useAuth } from '@/contexts/AuthContext'
+import { apiFetch, apiPost } from '@/lib/api'
 import { readableAnswer } from '@/lib/answerDisplay'
 import { blankNumbersFromPassage } from '@/lib/questionBlank'
 import { combinedOutcome, scoreOutcome, type ScoreOutcome } from '@/lib/scoreOutcome'
@@ -429,10 +420,6 @@ export default function AdaptiveClient({
   const [replyResponse, setReplyResponse] = useState<PostReplyResponse | null>(null)
   const [showResultModal, setShowResultModal] = useState(false)
   const [showLeaveModal, setShowLeaveModal] = useState(false)
-  const [showBetaGate, setShowBetaGate] = useState(false)
-  // The synced user row, for the closed-beta invite list. null until
-  // POST /user/sync answers -- see resolvePracticeAccess below.
-  const { me } = useAuth()
   const [mobileQuestionPanelOpen, setMobileQuestionPanelOpen] = useState(false)
   const [questionNumberEdges, setQuestionNumberEdges] = useState({ left: false, right: false })
   const [loading, setLoading] = useState(false)
@@ -922,41 +909,8 @@ export default function AdaptiveClient({
       .catch(console.error)
   }, [selectedSubjectId, selectedExamIds, selectedConceptIds, selectedTagIds])
 
-  /**
-   * Whether this user may practise at all.
-   *
-   * Three states: `true` to carry on, `false` to answer 開始作答 with the
-   * invite dialog, `null` while POST /user/sync is still in flight --
-   * which is not "not invited", so nothing below may treat it as a
-   * refusal.
-   *
-   * **Nothing on this page is hidden or disabled on a `false`.** The
-   * whole settings UI renders as it does for anyone, and the dialog
-   * appears only when the user actually asks for questions -- decided
-   * 2026-12-04, replacing a notice card that took the page over on
-   * arrival. The reason: everything up to 開始作答 (browsing categories,
-   * subjects, filters, the 共有 N 題 count) is free to use and worth
-   * seeing, and a page that refuses before being asked for anything
-   * reads as broken rather than as invite-only.
-   *
-   * Presentation only. The gate is GET /api/question/adaptive and POST
-   * /api/reply answering 403 BETA_ACCESS_REQUIRED, which is also what
-   * the two catch blocks below fall back on -- so an admin revoking an
-   * invite mid-session stops the next request rather than being
-   * enforced by this flag alone.
-   */
-  const practiceAccess = resolvePracticeAccess(me)
-
   const fetchAdaptive = async () => {
     if (!selectedSubjectId) return
-    // Drawing questions is the gated action, so this is where the
-    // dialog belongs. Returning before the request is what makes this
-    // the normal path rather than an error path: a user off the list
-    // never sees a failed fetch, just the invitation.
-    if (practiceAccess === false) {
-      setShowBetaGate(true)
-      return
-    }
     setAdaptiveQuestion([])
     setReplyResponse(null)
     setResponseOffsets([])
@@ -975,11 +929,6 @@ export default function AdaptiveClient({
       })
       setAdaptiveQuestion(results)
     } catch (e) {
-      // The authoritative refusal, as opposed to practiceAccess above:
-      // reached when an invite was revoked mid-session, or when the
-      // webapp build has NEXT_PUBLIC_BETA_MODE off while the API has
-      // BETA_MODE on.
-      if (e instanceof ApiError && e.code === 'BETA_ACCESS_REQUIRED') setShowBetaGate(true)
       console.error(e)
     } finally {
       setLoading(false)
@@ -1011,7 +960,6 @@ export default function AdaptiveClient({
       setResponseOffsets(offsets)
       setShowResultModal(true)
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'BETA_ACCESS_REQUIRED') setShowBetaGate(true)
       console.error(e)
     } finally {
       submittingRef.current = false
@@ -1384,14 +1332,7 @@ export default function AdaptiveClient({
                 !selectedSubjectId ||
                 filtersLocked ||
                 questionCount <= 0 ||
-                loading ||
-                // `=== null`, deliberately not `!== true`: a user off
-                // the closed-beta list must still be able to click,
-                // because the click is what opens the invite dialog.
-                // Only "not known yet" blocks, so the gap before POST
-                // /user/sync answers cannot send a request whose answer
-                // we would have to treat as an error.
-                practiceAccess === null
+                loading
               }
               className={styles.primaryButton}
             >
@@ -1775,70 +1716,6 @@ export default function AdaptiveClient({
             重新篩選
           </Button>
         </div>
-      )}
-
-      {/* The only place this is said, since nothing else on the page
-          changes for a user off the list -- so it is opened by 開始作答
-          (and by a 403, below) rather than on arrival. Dismissible: they
-          close it and go on using everything that is not gated. */}
-      {showBetaGate && (
-        <Modal title="封閉測試中" onClose={() => setShowBetaGate(false)}>
-          <div className="flex flex-col items-center gap-6">
-            <p className="w-full text-base font-normal text-black-700">
-              智慧練習目前還在封閉測試，抽題與作答只開放給封測名單中的帳號。
-              你的帳號還不在名單上，其他功能都可以照常使用。
-            </p>
-            {/* The announcement post is the primary action, not the
-                contact form: what beta opens and how to ask to join is
-                maintained there, so it can change without a webapp
-                deploy (this dialog's text cannot -- the export inlines
-                it). Threads is named beside it because it is the same
-                person at the other end, for anyone who does not use
-                Facebook, and the form stays as an inline link rather
-                than disappearing -- it is still the channel /contact,
-                /terms and /privacy point at. */}
-            <p className="w-full text-sm text-black-500">
-              封測的開放範圍與報名方式都寫在粉絲專頁的公告裡，看完照著上面的方式
-              私訊粉絲專頁就可以報名。不方便用 Facebook 的話，也可以在 Threads 私訊{' '}
-              <a
-                className="underline"
-                href={THREADS_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                @{THREADS_HANDLE}
-              </a>
-              ，或改用{' '}
-              <a
-                className="underline"
-                href={SUPPORT_FORM_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                聯絡表單
-              </a>
-              （{SUPPORT_REPLY_WINDOW}內回覆）。
-            </p>
-            <div className="flex w-full flex-col gap-3 sm:flex-row">
-              <a
-                className="sp-button sp-button--primary sp-button--md flex-1"
-                href={BETA_ANNOUNCEMENT_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => setShowBetaGate(false)}
-              >
-                看封測公告
-              </a>
-              <Button
-                variant="secondary"
-                onClick={() => setShowBetaGate(false)}
-                className="flex-1"
-              >
-                知道了
-              </Button>
-            </div>
-          </div>
-        </Modal>
       )}
 
       {showLeaveModal && (

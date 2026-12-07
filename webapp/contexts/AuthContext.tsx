@@ -31,22 +31,6 @@ type AuthContextType = {
    */
   subscription: PostUserSyncResponse['subscription'] | null
   /**
-   * The caller's own user row, or null until sync has answered.
-   *
-   * Here for the same reason `subscription` is: POST /user/sync already
-   * carries it, so the closed-beta flag that gates /adaptive costs no
-   * request of its own, and null means "not known yet" rather than
-   * "not invited". Read it through `resolvePracticeAccess`
-   * (`@/lib/beta`) rather than testing `.beta` directly -- a screen
-   * that tested the field would keep its lock after beta ends.
-   *
-   * Not refreshed by `refreshSubscription` below, which reads
-   * GET /subscription/me and knows nothing about this row: an admin who
-   * toggles someone's invite mid-session is seen after a reload, and
-   * the server's own 403 is what actually enforces it either way.
-   */
-  me: PostUserSyncResponse | null
-  /**
    * Re-reads entitlement without signing in again.
    *
    * Sync runs once per sign-in, so without this the value above stays
@@ -78,7 +62,6 @@ function isInAppBrowser(): boolean {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
-  const [me, setMe] = useState<PostUserSyncResponse | null>(null)
   const [subscription, setSubscription] = useState<
     PostUserSyncResponse['subscription'] | null
   >(null)
@@ -95,7 +78,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           sessionStorage.setItem('idToken', token)
           apiPost<PostUserSyncResponse>('user/sync', {}, token)
             .then((synced) => {
-              setMe(synced)
               setSubscription(synced.subscription)
             })
             .catch(console.error)
@@ -103,7 +85,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         initialized = false
         setUser(null)
-        setMe(null)
         setSubscription(null)
         sessionStorage.removeItem('idToken')
       }
@@ -148,7 +129,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, me, subscription, refreshSubscription, login, logout }}
+      value={{ user, loading, subscription, refreshSubscription, login, logout }}
     >
       {children}
     </AuthContext.Provider>

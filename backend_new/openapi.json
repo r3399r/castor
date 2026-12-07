@@ -825,10 +825,6 @@
             "type": "integer",
             "description": "Only ever increases; the leaderboard ranks on this"
           },
-          "beta": {
-            "type": "boolean",
-            "description": "On the closed-beta whitelist. While the API runs with BETA_MODE on, only these users may draw questions or submit answers; outside beta the field is reported but not enforced"
-          },
           "lastLoginAt": {
             "type": [
               "string",
@@ -859,7 +855,6 @@
           "avatar",
           "totalPoints",
           "lifetimePoints",
-          "beta",
           "lastLoginAt",
           "createdAt",
           "updatedAt"
@@ -5213,10 +5208,6 @@
                             "type": "integer",
                             "description": "Only ever increases; the leaderboard ranks on this"
                           },
-                          "beta": {
-                            "type": "boolean",
-                            "description": "On the closed-beta whitelist. While the API runs with BETA_MODE on, only these users may draw questions or submit answers; outside beta the field is reported but not enforced"
-                          },
                           "lastLoginAt": {
                             "type": [
                               "string",
@@ -5274,7 +5265,6 @@
                           "avatar",
                           "totalPoints",
                           "lifetimePoints",
-                          "beta",
                           "lastLoginAt",
                           "createdAt",
                           "updatedAt",
@@ -5348,10 +5338,6 @@
                       "type": "integer",
                       "description": "Only ever increases; the leaderboard ranks on this"
                     },
-                    "beta": {
-                      "type": "boolean",
-                      "description": "On the closed-beta whitelist. While the API runs with BETA_MODE on, only these users may draw questions or submit answers; outside beta the field is reported but not enforced"
-                    },
                     "lastLoginAt": {
                       "type": [
                         "string",
@@ -5414,7 +5400,6 @@
                     "avatar",
                     "totalPoints",
                     "lifetimePoints",
-                    "beta",
                     "lastLoginAt",
                     "createdAt",
                     "updatedAt",
@@ -5463,10 +5448,6 @@
                       "type": "integer",
                       "description": "Only ever increases; the leaderboard ranks on this"
                     },
-                    "beta": {
-                      "type": "boolean",
-                      "description": "On the closed-beta whitelist. While the API runs with BETA_MODE on, only these users may draw questions or submit answers; outside beta the field is reported but not enforced"
-                    },
                     "lastLoginAt": {
                       "type": [
                         "string",
@@ -5529,7 +5510,6 @@
                     "avatar",
                     "totalPoints",
                     "lifetimePoints",
-                    "beta",
                     "lastLoginAt",
                     "createdAt",
                     "updatedAt",
@@ -5735,54 +5715,6 @@
           },
           "400": {
             "description": "Malformed body"
-          },
-          "403": {
-            "description": "Not an admin"
-          },
-          "404": {
-            "description": "No such user"
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string"
-            },
-            "in": "path",
-            "name": "id",
-            "required": true
-          }
-        ]
-      }
-    },
-    "/api/user/{id}/beta": {
-      "put": {
-        "operationId": "putApiUserByIdBeta",
-        "summary": "Add or remove a user from the closed-beta whitelist (admin)",
-        "description": "The only way onto the list. While the API runs with BETA_MODE on, a user without `beta` gets 403 BETA_ACCESS_REQUIRED from GET /api/question/adaptive and POST /api/reply -- so this is what turns a signed-up account into one that can actually practise. Idempotent in both directions. The flag reaches a signed-in client through POST /api/user/sync, which is read once per sign-in: a user toggled mid-session sees the change after a reload, and the gate above is what actually enforces it either way.",
-        "tags": [
-          "user",
-          "admin"
-        ],
-        "responses": {
-          "200": {
-            "description": "The resulting whitelist state",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "beta": {
-                      "type": "boolean",
-                      "description": "On the closed-beta whitelist. While the API runs with BETA_MODE on, only these users may draw questions or submit answers; outside beta the field is reported but not enforced"
-                    }
-                  },
-                  "required": [
-                    "beta"
-                  ]
-                }
-              }
-            }
           },
           "403": {
             "description": "Not an admin"
@@ -6307,7 +6239,7 @@
       "get": {
         "operationId": "getApiQuestionAdaptive",
         "summary": "Questions to practise next",
-        "description": "Behind requireUser and, while BETA_MODE is on, the closed-beta invite list -- a signed-in user without `beta` gets 403 `BETA_ACCESS_REQUIRED` here and on POST /api/reply, which is the pair beta gates. On top of the group's adminAuth. Chooses by the caller's per-concept mastery, avoids what they have just seen, and marks each one pending so a second fetch before the answer lands does not hand out different work. **Every answer comes back masked** -- bullets of the same length -- because the caller has not answered yet; the history and review endpoints send the real key, this one must not.",
+        "description": "Behind requireUser, on top of the group's adminAuth. Chooses by the caller's per-concept mastery, avoids what they have just seen, and marks each one pending so a second fetch before the answer lands does not hand out different work. **Every answer comes back masked** -- bullets of the same length -- because the caller has not answered yet; the history and review endpoints send the real key, this one must not.",
         "tags": [
           "question"
         ],
@@ -6331,9 +6263,6 @@
           },
           "401": {
             "description": "No valid identity"
-          },
-          "403": {
-            "description": "Signed in but not on the closed-beta whitelist (BETA_ACCESS_REQUIRED)"
           }
         }
       }
@@ -7271,7 +7200,7 @@
       "post": {
         "operationId": "postApiReply",
         "summary": "Submit a batch of answers",
-        "description": "Behind requireUser and, while BETA_MODE is on, the closed-beta invite list -- answering is what beta gates, so a user without `beta` gets 403 `BETA_ACCESS_REQUIRED` here and on GET /api/question/adaptive. One request is one submitted batch: every reply in it shares a `repliedAt`, which is what groups them into a history row. Scoring, the points award, the per-subject statistics and the wrong-question list are all written here, and a question scoring below 10 is added to that list automatically.",
+        "description": "Behind requireUser. One request is one submitted batch: every reply in it shares a `repliedAt`, which is what groups them into a history row. Scoring, the points award, the per-subject statistics and the wrong-question list are all written here, and a question scoring below 10 is added to that list automatically.",
         "tags": [
           "reply"
         ],
@@ -7329,9 +7258,6 @@
           },
           "401": {
             "description": "No valid identity"
-          },
-          "403": {
-            "description": "Signed in but not on the closed-beta whitelist (BETA_ACCESS_REQUIRED)"
           }
         }
       },

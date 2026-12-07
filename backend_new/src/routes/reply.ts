@@ -25,7 +25,6 @@ import {
 import { DEFAULT_LIMIT, genPagination, MAX_LIMIT, paginationSchema } from 'src/lib/paginator';
 import { conceptIdsForReply } from 'src/lib/questionConcept';
 import { buildQuestionDtos, parseIdList, questionDetailSchema } from 'src/routes/question';
-import { requirePracticeAccess } from 'src/middleware/requirePracticeAccess';
 import { UserEnv } from 'src/middleware/requireUser';
 import { TransactionEnv } from 'src/middleware/transaction';
 
@@ -470,7 +469,7 @@ export const getReplyResponseSchema = z.object({
 const createDoc = describeRoute({
   summary: 'Submit a batch of answers',
   description:
-    'Behind requireUser and, while BETA_MODE is on, the closed-beta invite list -- answering is what beta gates, so a user without `beta` gets 403 `BETA_ACCESS_REQUIRED` here and on GET /api/question/adaptive. One request is one submitted batch: every reply in it shares a `repliedAt`, which is what groups them into a history row. Scoring, the points award, the per-subject statistics and the wrong-question list are all written here, and a question scoring below 10 is added to that list automatically.',
+    'Behind requireUser. One request is one submitted batch: every reply in it shares a `repliedAt`, which is what groups them into a history row. Scoring, the points award, the per-subject statistics and the wrong-question list are all written here, and a question scoring below 10 is added to that list automatically.',
   tags: ['reply'],
   responses: {
     200: {
@@ -479,7 +478,6 @@ const createDoc = describeRoute({
     },
     400: { description: 'A malformed body, or an empty batch' },
     401: { description: 'No valid identity' },
-    403: { description: 'Signed in but not on the closed-beta whitelist (BETA_ACCESS_REQUIRED)' },
   },
 });
 
@@ -501,10 +499,7 @@ const listDoc = describeRoute({
 type ReplyGroupDto = z.infer<typeof replyGroupSchema>;
 
 export const reply = new Hono<UserEnv>()
-  // requirePracticeAccess on this route rather than on the group in
-  // app.ts: GET / below is the caller's own history, and a user off the
-  // invite list should find it empty rather than broken.
-  .post('/', requirePracticeAccess, createDoc, zValidator('json', replyBodySchema), async (c) => {
+  .post('/', createDoc, zValidator('json', replyBodySchema), async (c) => {
     const items = c.req.valid('json');
     const user = c.get('user');
     const db = c.get('db');
