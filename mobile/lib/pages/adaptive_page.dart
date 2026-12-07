@@ -23,6 +23,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -755,28 +756,30 @@ class _AdaptivePageState extends State<AdaptivePage> {
             context,
           ).textTheme.bodyMedium?.copyWith(height: SpiritText.leadingRelaxed),
         ),
-        Text(
-          '想加入封測，請用下面的聯絡表單告訴我們；表單會帶上你登入的 Google 帳號，'
-          '我們會在 $kSupportReplyWindow內回覆。',
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(height: SpiritText.leadingRelaxed),
-        ),
+        // The announcement post is the primary action, not the contact
+        // form: what beta opens and how to ask to join is maintained
+        // there, so it can change without a release (this dialog's text
+        // cannot -- a store build is slower than a webapp deploy, which is
+        // why the copy says as little as it can). Threads is named beside
+        // it because it is the same person at the other end, for anyone who
+        // does not use Facebook, and the form stays as an inline link
+        // rather than disappearing -- it is still the channel the terms,
+        // privacy and contact screens point at.
+        const _BetaInviteRoutes(),
       ],
     ),
     actions: (dialogContext) => [
-      if (kSupportFormUrl.isNotEmpty)
-        SpiritButton(
-          label: '申請加入封測',
-          trailingIcon: Icons.open_in_new,
-          onPressed: () {
-            Navigator.of(dialogContext).pop();
-            launchUrl(
-              Uri.parse(kSupportFormUrl),
-              mode: LaunchMode.externalApplication,
-            );
-          },
-        ),
+      SpiritButton(
+        label: '看封測公告',
+        trailingIcon: Icons.open_in_new,
+        onPressed: () {
+          Navigator.of(dialogContext).pop();
+          launchUrl(
+            Uri.parse(kBetaAnnouncementUrl),
+            mode: LaunchMode.externalApplication,
+          );
+        },
+      ),
       SpiritButton(
         label: '知道了',
         variant: SpiritButtonVariant.secondary,
@@ -2331,4 +2334,80 @@ class _ScoreTile extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// The second paragraph of the 封閉測試中 dialog: where to ask for an invite.
+///
+/// Its own widget because the two inline links need [TapGestureRecognizer]s,
+/// and a recognizer has to be disposed with the widget that made it -- one
+/// built inline in a `builder` leaks a gesture arena entry on every rebuild,
+/// which the framework asserts about in debug and quietly accumulates in
+/// release. The same reason `legal_doc.dart` keeps its runs in a State.
+///
+/// Links rather than two more buttons: the Facebook post is the one action
+/// worth a button, and a dialog with four of them reads as four equal
+/// choices when only one is the route we want people to take.
+class _BetaInviteRoutes extends StatefulWidget {
+  const _BetaInviteRoutes();
+
+  @override
+  State<_BetaInviteRoutes> createState() => _BetaInviteRoutesState();
+}
+
+class _BetaInviteRoutesState extends State<_BetaInviteRoutes> {
+  final _recognizers = <TapGestureRecognizer>[];
+
+  @override
+  void dispose() {
+    for (final recognizer in _recognizers) {
+      recognizer.dispose();
+    }
+    super.dispose();
+  }
+
+  TextSpan _link(String text, String url) {
+    final recognizer = TapGestureRecognizer()
+      ..onTap = () =>
+          launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    _recognizers.add(recognizer);
+    return TextSpan(
+      text: text,
+      style: const TextStyle(
+        color: SpiritColors.teal,
+        fontWeight: FontWeight.w600,
+        decoration: TextDecoration.underline,
+        decorationColor: SpiritColors.teal,
+      ),
+      recognizer: recognizer,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Rebuilt from scratch each time, so the list is cleared with it rather
+    // than growing across rebuilds.
+    for (final recognizer in _recognizers) {
+      recognizer.dispose();
+    }
+    _recognizers.clear();
+
+    return Text.rich(
+      TextSpan(
+        children: [
+          const TextSpan(
+            text:
+                '封測的開放範圍與報名方式都寫在粉絲專頁的公告裡，看完照著上面的方式'
+                '私訊粉絲專頁就可以報名。不方便用 Facebook 的話，也可以在 Threads 私訊 ',
+          ),
+          _link('@$kThreadsHandle', kThreadsUrl),
+          const TextSpan(text: '，或改用 '),
+          _link('聯絡表單', kSupportFormUrl),
+          const TextSpan(text: '（$kSupportReplyWindow內回覆）。'),
+        ],
+      ),
+      style: Theme.of(
+        context,
+      ).textTheme.bodySmall?.copyWith(height: SpiritText.leadingRelaxed),
+    );
+  }
 }

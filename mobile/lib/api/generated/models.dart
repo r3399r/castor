@@ -4235,6 +4235,7 @@ class PostApiQuestionImageResponseQuestionsItem {
     this.answer,
     required this.difficulty,
     required this.conceptIds,
+    this.tagIds,
     this.childQuestions,
   });
 
@@ -4247,6 +4248,11 @@ class PostApiQuestionImageResponseQuestionsItem {
   /// Ids the model invented are dropped, not rejected -- the admin re-picks
   /// anyway
   final List<int> conceptIds;
+
+  /// Same allowlist as conceptIds, but absent rather than [] when nothing was
+  /// picked -- tags are optional end to end, and the preview page reads an
+  /// absent field as "keep whatever the admin picked"
+  final List<int>? tagIds;
   final List<PostApiQuestionImageResponseQuestionsItemChildQuestionsItem>?
   childQuestions;
 
@@ -4261,6 +4267,11 @@ class PostApiQuestionImageResponseQuestionsItem {
     conceptIds: (json['conceptIds'] as List<dynamic>)
         .map((e) => (e as num).toInt())
         .toList(),
+    tagIds: json['tagIds'] == null
+        ? null
+        : (json['tagIds'] as List<dynamic>)
+              .map((e) => (e as num).toInt())
+              .toList(),
     childQuestions: json['childQuestions'] == null
         ? null
         : (json['childQuestions'] as List<dynamic>)
@@ -4280,6 +4291,7 @@ class PostApiQuestionImageResponseQuestionsItem {
     'answer': answer,
     'difficulty': difficulty,
     'conceptIds': conceptIds,
+    'tagIds': tagIds,
     'childQuestions': childQuestions?.map((e) => e.toJson()).toList(),
   };
 }

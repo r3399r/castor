@@ -1557,8 +1557,9 @@ class CastorApi {
   /// Admin only, and **nothing is written** -- which is why it answers 200
   /// with no ids: the same screenshot can be re-run as many times as it takes
   /// to get a usable draft, and a human reviews and edits the result before
-  /// POSTing it to /api/question. Still an array, because a 題組 plus its
-  /// children is one element.
+  /// POSTing it to /api/question. An array of any length: one screenshot may
+  /// hold several questions, several crops may hold one, and a 題組 plus its
+  /// children is a single element either way.
   ///
   /// `POST /api/question/image`
   Future<PostApiQuestionImageResponse> postApiQuestionImage({
@@ -2035,6 +2036,31 @@ class CastorApi {
     final json = await _client.send(
       'PUT',
       '/api/question/${_client.segment(id)}',
+      query: query,
+      body: body,
+    );
+    return QuestionRow.fromJson(json as Map<String, dynamic>);
+  }
+
+  /// Update one sub-question of a 題組
+  ///
+  /// Admin only, and the only way to edit a child: `PUT /:id` refuses one.
+  /// The body is the same shape creation takes for a child, so the admin form
+  /// round-trips it. No exam and no tags -- a child has neither -- and
+  /// `conceptIds` replaces the child's own links while only ever *adding* to
+  /// its parent's: see the handler on why a removal there is the parent's own
+  /// endpoint to make.
+  ///
+  /// `PUT /api/question/{id}/child/{childId}`
+  Future<QuestionRow> putApiQuestionByIdChildByChildId({
+    required Object id,
+    required Object childId,
+    Map<String, Object?>? query,
+    Object? body,
+  }) async {
+    final json = await _client.send(
+      'PUT',
+      '/api/question/${_client.segment(id)}/child/${_client.segment(childId)}',
       query: query,
       body: body,
     );

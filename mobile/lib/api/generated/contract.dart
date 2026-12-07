@@ -12,7 +12,7 @@
 /// need one. `test/contract_test.dart` asserts the two agree, so the day
 /// they drift is a failing test rather than a log line naming the wrong
 /// build.
-const String kAppVersion = '2.0.0';
+const String kAppVersion = '2.0.2';
 
 /// The `info.version` of the document this client was generated from.
 const String kOpenApiDocVersion = '1.0.0';

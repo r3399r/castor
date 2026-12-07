@@ -11,7 +11,7 @@ publish_to: 'none'
 #
 # Bump the build number (after the `+`) freely; it is the store's counter and
 # nothing else reads it.
-version: 2.0.0+1
+version: 2.0.2+1
 
 environment:
   sdk: ^3.9.0
