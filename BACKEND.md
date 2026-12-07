@@ -189,6 +189,15 @@ body 一律是 `{ status, name, message, code? }`。每個 constructor 的第二
   不連線才跑得動。
 - `DB_POOL_SIZE`（預設 2）是**每個容器**的上限，不是全域的 —— 調高會乘上同時
   warm 的容器數。真要解連線風暴要擺 RDS Proxy。
+- 連線的驗證參數由 `DB_HOST` 推出來，不是另一個環境變數：遠端（RDS）走
+  `ssl: 'Amazon RDS'`（mysql2 內建的 AWS CA bundle，預設會驗憑證），本機 docker
+  走 `allowPublicKeyRetrieval: true`。MySQL 8 的 caching_sha2_password 在伺服器
+  端快取沒命中時（新機器、重開、failover、改密碼）會退回完整驗證，要先向伺服器
+  拿 RSA 公鑰，而 mysql2 從 3.26 起拒絕在沒有 TLS 的連線上拿它
+  （`PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`）—— 所以這是「平常都好、偶發才炸」的錯，
+  不是一部署就看得到的。Lambda 沒有 `VpcConfig`，是走公網連 RDS 的，TLS 本來就
+  該開，不只是為了閉嘴這個檢查。刻意不做成 `DB_SSL` 這種變數：以後新加的 Lambda
+  漏填就會安靜地走明文，那是沒有錯誤訊息的失敗。
 - `closeDb()` 只給測試收尾用，Lambda 路徑永不呼叫。
 - `src/db/schema.ts` 是 Drizzle 的表定義，**是手寫的鏡像，不是 migration 的來源**。
   真正的 schema 是 `db/table/*.sql`；正式庫由人手動跑，本機靠 docker-compose 掛載。
