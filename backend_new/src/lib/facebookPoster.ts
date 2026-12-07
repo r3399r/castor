@@ -2,6 +2,7 @@ import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
 import { MySql2Database } from 'drizzle-orm/mysql2';
 import {
   categoryTable,
+  conceptGroupTable,
   conceptTable,
   examTable,
   questionConceptTable,
@@ -58,13 +59,20 @@ const updateFacebookPostMessage = async (postId: string, caption: string): Promi
 };
 
 // Hashtags: every category the question's subject belongs to, the
-// subject itself, then its exam/tag/concept names -- same composition
-// and ordering as the legacy version's caption, minus whitespace so each
-// term survives as one hashtag.
+// subject itself, then its exam and tag names, then the groups its
+// concepts belong to and the concepts themselves -- broadest term first,
+// minus whitespace so each one survives as a single hashtag.
+//
+// Duplicates are dropped, first occurrence kept: a question's concepts
+// commonly share a concept_group, so the group names arrive repeated,
+// and the same term twice in a caption is just noise. Compared after the
+// whitespace has gone, so two terms differing only in spacing collapse
+// into the one hashtag they would have rendered as anyway.
 const buildCaption = (terms: (string | undefined)[]): string =>
   terms
     .filter((t): t is string => Boolean(t))
     .map((t) => `#${t.replace(/\s+/g, '')}`)
+    .filter((t, i, all) => all.indexOf(t) === i)
     .join(' ');
 
 /**
@@ -95,9 +103,13 @@ const buildCaptionForQuestion = async (
       .innerJoin(tagTable, eq(tagTable.id, questionTagTable.tagId))
       .where(eq(questionTagTable.questionId, question.id)),
     db
-      .select({ name: conceptTable.name })
+      // concept_group rides along on this same query rather than a sixth
+      // one: concept.concept_group_id is NOT NULL and points at a primary
+      // key, so the extra join costs a lookup per concept and no round trip.
+      .select({ name: conceptTable.name, groupName: conceptGroupTable.name })
       .from(questionConceptTable)
       .innerJoin(conceptTable, eq(conceptTable.id, questionConceptTable.conceptId))
+      .innerJoin(conceptGroupTable, eq(conceptGroupTable.id, conceptTable.conceptGroupId))
       .where(eq(questionConceptTable.questionId, question.id)),
   ]);
 
@@ -106,6 +118,7 @@ const buildCaptionForQuestion = async (
     subject?.name,
     ...exams.map((e) => e.name),
     ...tags.map((t) => t.name),
+    ...concepts.map((c) => c.groupName),
     ...concepts.map((c) => c.name),
   ]);
 };
