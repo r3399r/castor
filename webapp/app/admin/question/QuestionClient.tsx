@@ -10,6 +10,7 @@ import Pagination from '@/components/Pagination'
 import { ErrorState, LoadingState, Modal, PageHeader, TableFrame } from '@/components/ui'
 import SortableTh, { type SortDirection } from '@/components/SortableTh'
 import { readableAnswer } from '@/lib/answerDisplay'
+import { CHILD_QUESTION_TYPES, QUESTION_TYPES } from '@/lib/questionType'
 import type {
   Category,
   GetCategorySubjectsResponse,
@@ -182,15 +183,6 @@ function FilterSelect({
     </label>
   )
 }
-
-const QUESTION_TYPES = ['GROUP', 'SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL', 'CLOZE']
-
-// The parent's list minus the two a sub-question cannot be: GROUP, since
-// a 題組 does not nest, and CLOZE. Both are absent from
-// childQuestionSchema's enum in backend_new/src/routes/question.ts, which
-// is what the save is validated against -- offering a type it rejects
-// would be a 400 the admin only sees after filling the form in.
-const CHILD_QUESTION_TYPES = QUESTION_TYPES.filter((t) => t !== 'GROUP' && t !== 'CLOZE')
 
 /**
  * One sub-question's fields as the form holds them.

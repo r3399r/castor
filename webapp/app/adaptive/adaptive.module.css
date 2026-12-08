@@ -279,6 +279,12 @@
   --option-hover-bg: #edf3fa;
 }
 
+.typeTone {
+  --option-selected-bg: #d9eaee;
+  --option-accent: #2f7684;
+  --option-hover-bg: #ecf5f7;
+}
+
 .examTone {
   --option-selected-bg: #ece1f6;
   --option-accent: #7d4fa3;

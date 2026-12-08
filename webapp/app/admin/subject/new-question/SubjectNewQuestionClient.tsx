@@ -8,6 +8,7 @@ import { ErrorState, LoadingState, PageHeader } from '@/components/ui'
 import QuestionFigurePanel from '@/components/QuestionFigurePanel'
 import QuestionImageUpload from '@/components/QuestionImageUpload'
 import { takeQuestionDraft } from '@/lib/questionDraft'
+import { CHILD_QUESTION_TYPES, QUESTION_TYPES } from '@/lib/questionType'
 import type { PostQuestionResponse } from '@/types/api'
 import { MathJax } from 'better-react-mathjax'
 
@@ -70,8 +71,6 @@ type QuestionDraft = {
   childQuestions?: ChildQuestionDraft[]
 }
 
-const QUESTION_TYPES = ['GROUP', 'SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL', 'CLOZE']
-
 /**
  * A GROUP carries no options or answer of its own -- its children are what
  * gets answered -- but the model sometimes fills them in anyway (`"GROUP"`
@@ -86,7 +85,6 @@ const strayGroupFields = (q: QuestionDraft): string[] => {
   if (q.answer !== undefined && q.answer !== null && q.answer !== '') stray.push('answer')
   return stray
 }
-const CHILD_QUESTION_TYPES = ['SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL']
 
 // Mirrors backend_new's questionBodySchema closely enough that anything
 // passing here should also pass the server's own validation -- this is

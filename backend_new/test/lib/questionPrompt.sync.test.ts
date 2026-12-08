@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { QUESTION_EXTRACT_INSTRUCTION } from 'src/lib/questionPrompt';
+import { CHILD_QUESTION_TYPE_ENUM, QUESTION_TYPE_ENUM } from 'src/lib/questionType';
 
 /**
  * QUESTION.md and `QUESTION_EXTRACT_INSTRUCTION` are the same document
@@ -80,6 +81,30 @@ describe('QUESTION_EXTRACT_INSTRUCTION', () => {
     // The merge rule it has to coexist with: crops of one question are
     // still one question.
     expect(QUESTION_EXTRACT_INSTRUCTION).toContain('要合併為一題');
+  });
+
+  // The prompt cannot be generated from the backend's enums: it documents
+  // each type in prose -- what options and answer look like for one -- and
+  // QUESTION.md, which this constant has to match verbatim, would carry
+  // the list either way. What it can do is fail when the two drift. A
+  // seventh type added to QUESTION_TYPE_ENUM breaks this test, which is
+  // the only signal that the model was never told about it and that
+  // QUESTION.md is missing the paragraphs describing it.
+  it('offers the model exactly the types POST /question accepts', () => {
+    const union = (types: readonly string[], separator: string) =>
+      `"type": ${types.map((type) => `"${type}"`).join(separator)},`;
+
+    // 題目格式（非題組）lists every type but GROUP, which gets its own block
+    // below it -- and writes the union spaced out, unlike the children's.
+    expect(QUESTION_EXTRACT_INSTRUCTION).toContain(
+      union(
+        QUESTION_TYPE_ENUM.filter((type) => type !== 'GROUP'),
+        ' | '
+      )
+    );
+    expect(QUESTION_EXTRACT_INSTRUCTION).toContain('"type": "GROUP",');
+    // 題組格式's childQuestions, the narrower list.
+    expect(QUESTION_EXTRACT_INSTRUCTION).toContain(union(CHILD_QUESTION_TYPE_ENUM, '|'));
   });
 
   // tagIds is picked from a second list the same way conceptIds is picked

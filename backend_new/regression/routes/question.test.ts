@@ -1118,6 +1118,76 @@ describe('question routes', () => {
       expect(await res.json()).toEqual({ total: 1 });
     });
 
+    it('filters by types', async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      await createQuestion(subjectId, examId, { conceptIds: [conceptId] });
+      await createQuestion(subjectId, examId, {
+        type: 'MULTIPLE',
+        options: 'A|B',
+        answer: 'OX',
+        conceptIds: [conceptId],
+      });
+
+      const res = await getQuestionCount(`?subjectId=${subjectId}&types=MULTIPLE`);
+      expect(await res.json()).toEqual({ total: 1 });
+    });
+
+    it('counts several types at once', async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      await createQuestion(subjectId, examId, { conceptIds: [conceptId] });
+      await createQuestion(subjectId, examId, {
+        type: 'MULTIPLE',
+        options: 'A|B',
+        answer: 'OX',
+        conceptIds: [conceptId],
+      });
+      await createQuestion(subjectId, examId, {
+        type: 'TRUE_FALSE',
+        options: 'O|X',
+        answer: 'O',
+        conceptIds: [conceptId],
+      });
+
+      const res = await getQuestionCount(`?subjectId=${subjectId}&types=SINGLE,MULTIPLE`);
+      expect(await res.json()).toEqual({ total: 2 });
+    });
+
+    // The filter matches the type of the row that actually gets served,
+    // and a 題組 is served as one GROUP row -- picking 單選題 must not pull
+    // in a 題組 just because its children happen to be SINGLE.
+    it("matches a 題組 on GROUP rather than on its children's types", async () => {
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const created = await postQuestions({
+        subjectId,
+        examId,
+        questions: [
+          {
+            type: 'GROUP',
+            difficulty: 5,
+            conceptIds: [conceptId],
+            childQuestions: [
+              { type: 'SINGLE', sortOrder: 0, content: 'c1', options: 'A|B', answer: 'A', difficulty: 3 },
+            ],
+          },
+        ],
+      });
+      const group = ((await created.json()) as QuestionDto[][])[0][0];
+      await putQuestionEnabled(group.id, { enabled: true });
+
+      expect(await (await getQuestionCount(`?subjectId=${subjectId}&types=SINGLE`)).json()).toEqual({
+        total: 0,
+      });
+      expect(await (await getQuestionCount(`?subjectId=${subjectId}&types=GROUP`)).json()).toEqual({
+        total: 1,
+      });
+    });
+
+    it('rejects a type outside the six question types with 400', async () => {
+      const { subjectId } = await seedFixture();
+      const res = await getQuestionCount(`?subjectId=${subjectId}&types=SINGLE,ESSAY`);
+      expect(res.status).toBe(400);
+    });
+
     it('combines filters with AND semantics', async () => {
       const { subjectId, examId, tagId, conceptId } = await seedFixture();
       const db = getDb();
@@ -1257,6 +1327,32 @@ describe('question routes', () => {
       expect(body.map((q) => q.id)).toEqual([wanted.id]);
     });
 
+    it('filters by types', async () => {
+      await seedUser();
+      vi.mocked(verifyIdTokenUid).mockResolvedValue('fixture-uid');
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const wanted = await createQuestion(subjectId, examId, {
+        type: 'MULTIPLE',
+        options: 'A|B',
+        answer: 'OX',
+        conceptIds: [conceptId],
+      });
+      await createQuestion(subjectId, examId, { conceptIds: [conceptId] });
+
+      const res = await getAdaptive(`?subjectId=${subjectId}&types=MULTIPLE&count=5`);
+      const body = (await res.json()) as AdaptiveDto[];
+      expect(body.map((q) => q.id)).toEqual([wanted.id]);
+    });
+
+    it('rejects a type outside the six question types with 400', async () => {
+      await seedUser();
+      vi.mocked(verifyIdTokenUid).mockResolvedValue('fixture-uid');
+      const { subjectId } = await seedFixture();
+
+      const res = await getAdaptive(`?subjectId=${subjectId}&types=ESSAY&count=5`);
+      expect(res.status).toBe(400);
+    });
+
     // A short paper inside a long subject: the exam holds 3 of the
     // subject's 20 questions, and the user asks for 5.
     it('serves every question a small exam holds, not just the per-concept LIMIT', async () => {
@@ -1344,6 +1440,40 @@ describe('question routes', () => {
       // The leftover is still pending, so it comes back when the user
       // practices the exam it actually belongs to.
       const other = await getAdaptive(`?subjectId=${subjectId}&examIds=${otherExamId}&count=5`);
+      expect(((await other.json()) as AdaptiveDto[]).map((q) => q.id)).toContain(strayQuestion.id);
+    });
+
+    // Same rule for the 題型 filter: a leftover of a type this request did
+    // not ask for is not served, and still counts for nothing against
+    // `count`.
+    it('does not serve a pending question of a type outside the requested types', async () => {
+      const userId = await seedUser();
+      vi.mocked(verifyIdTokenUid).mockResolvedValue('fixture-uid');
+      const { subjectId, examId, conceptId } = await seedFixture();
+      const db = getDb();
+
+      const wanted: number[] = [];
+      for (let i = 0; i < 3; i++)
+        wanted.push((await createQuestion(subjectId, examId, { conceptIds: [conceptId] })).id);
+      const strayQuestion = await createQuestion(subjectId, examId, {
+        type: 'MULTIPLE',
+        options: 'A|B',
+        answer: 'OX',
+        conceptIds: [conceptId],
+      });
+      await db.insert(pendingReplyTable).values({
+        questionId: strayQuestion.id,
+        userId,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const res = await getAdaptive(`?subjectId=${subjectId}&types=SINGLE&count=5`);
+      const body = (await res.json()) as AdaptiveDto[];
+      expect(body.map((q) => q.id)).not.toContain(strayQuestion.id);
+      expect(body.map((q) => q.id).sort()).toEqual([...wanted].sort());
+
+      const other = await getAdaptive(`?subjectId=${subjectId}&types=MULTIPLE&count=5`);
       expect(((await other.json()) as AdaptiveDto[]).map((q) => q.id)).toContain(strayQuestion.id);
     });
 

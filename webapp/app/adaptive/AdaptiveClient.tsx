@@ -15,6 +15,7 @@ import DifficultyStars from '@/components/DifficultyStars'
 import DiscussionLink from '@/components/DiscussionLink'
 import MathJaxArea from '@/components/MathJaxArea'
 import { Button, Modal } from '@/components/ui'
+import { QUESTION_TYPES, typeLabel } from '@/lib/questionType'
 import type {
   CategoryFilterDimension,
   CategoryKind,
@@ -23,6 +24,7 @@ import type {
   GetCategorySubjectsResponse,
   GetQuestionCountResponse,
   GetQuestionAdaptiveResponse,
+  GetSubjectPracticeResponse,
   Paginate,
   PostReplyRequest,
   PostReplyResponse,
@@ -43,13 +45,6 @@ type ExamCategoryTab = string
 type CategoryOption = { id: number; name: string; kind: string }
 type NamedOption = { id: number; name: string }
 type ConceptGroupOption = { id: number; name: string; concepts: NamedOption[] }
-type SubjectDetail = {
-  id: number
-  name: string
-  exams: NamedOption[]
-  tags: NamedOption[]
-  conceptGroups: ConceptGroupOption[]
-}
 type QuestionProgressState = {
   answered: boolean
   graded: boolean
@@ -63,6 +58,7 @@ type AdaptivePracticeDraft = {
   selectedExamIds: string[]
   selectedConceptIds: string[]
   selectedTagIds: string[]
+  selectedTypes: string[]
   selectedFilterOptionByDim: Record<number, number>
   numQuestionsTarget: number
   questions: Question[]
@@ -106,14 +102,20 @@ function QuestionResultGlyph({ result }: { result: ScoreOutcome | null }) {
   )
 }
 
-const typeLabel: Record<string, string> = {
-  SINGLE: '單選題',
-  MULTIPLE: '多選題',
-  TRUE_FALSE: '是非題',
-  FILL: '選填題',
-  CLOZE: '填空題',
-  GROUP: '題組',
-}
+// The 題型 filter's display order -- not the options themselves, which
+// are this list narrowed to the types GET /api/subject/{id}/practice
+// reports the chosen subject can actually serve (see typeFilters below),
+// so a subject with no 填空題 is never offered 填空題.
+//
+// Membership comes from QUESTION_TYPES so it cannot drift from what the
+// backend accepts -- only the order is this page's own, with 題組 last
+// because it is a container rather than a question type the way the
+// other five are.
+//
+// 題組 is offered at all because the filter matches the type of the row
+// the practice page is served -- a 題組 arrives whole, as one GROUP row,
+// so picking 單選題 does not pull in a 題組 whose children are all 單選.
+const QUESTION_TYPE_FILTERS = [...QUESTION_TYPES.filter((t) => t !== 'GROUP'), 'GROUP']
 
 
 
@@ -400,6 +402,12 @@ export default function AdaptiveClient({
   const [selectedExamIds, setSelectedExamIds] = useState<string[]>([])
   const [selectedConceptIds, setSelectedConceptIds] = useState<string[]>([])
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([])
+  // Not reset when the category or subject changes, unlike the three
+  // above: 題型 is not scoped to a subject, so a 單選題-only session stays
+  // 單選題-only when the user moves to another 科目. The one exception is
+  // a type the new subject has none of, which the effect below drops --
+  // it would otherwise hold the count at 0 with no pill left to clear it.
+  const [selectedTypes, setSelectedTypes] = useState<string[]>([])
 
   const [selectedFilterOptionByDim, setSelectedFilterOptionByDim] = useState<Record<number, number>>({})
 
@@ -410,6 +418,15 @@ export default function AdaptiveClient({
   const [examList, setExamList] = useState<NamedOption[]>([])
   const [conceptGroupList, setConceptGroupList] = useState<ConceptGroupOption[]>([])
   const [tagList, setTagList] = useState<NamedOption[]>([])
+  const [availableTypes, setAvailableTypes] = useState<string[]>([])
+  // This subject's question count with nothing filtered, as its panel
+  // reported it -- held so clearing every filter needs no request. Tagged
+  // with the subject it belongs to, because it arrives one round trip
+  // after the click that asked for it.
+  const [unfilteredCount, setUnfilteredCount] = useState<{
+    subjectId: string
+    total: number
+  } | null>(null)
 
   const [numQuestionsTarget, setNumQuestionsTarget] = useState(5)
   const [questionCount, setQuestionCount] = useState(-1)
@@ -537,6 +554,7 @@ export default function AdaptiveClient({
           setSelectedExamIds(Array.isArray(draft.selectedExamIds) ? draft.selectedExamIds : [])
           setSelectedConceptIds(Array.isArray(draft.selectedConceptIds) ? draft.selectedConceptIds : [])
           setSelectedTagIds(Array.isArray(draft.selectedTagIds) ? draft.selectedTagIds : [])
+          setSelectedTypes(Array.isArray(draft.selectedTypes) ? draft.selectedTypes : [])
           setSelectedFilterOptionByDim(draft.selectedFilterOptionByDim && typeof draft.selectedFilterOptionByDim === 'object'
             ? draft.selectedFilterOptionByDim
             : {})
@@ -577,6 +595,7 @@ export default function AdaptiveClient({
       selectedExamIds,
       selectedConceptIds,
       selectedTagIds,
+      selectedTypes,
       selectedFilterOptionByDim,
       numQuestionsTarget,
       questions: adaptiveQuestion,
@@ -606,6 +625,7 @@ export default function AdaptiveClient({
     selectedFilterOptionByDim,
     selectedSubjectId,
     selectedTagIds,
+    selectedTypes,
   ])
 
   useEffect(() => {
@@ -879,35 +899,82 @@ export default function AdaptiveClient({
       setSelectedConceptIds([])
       setSelectedTagIds([])
     }
-    apiFetch<SubjectDetail>(`subject/${selectedSubjectId}`)
-      .then((detail) => {
-        setExamList(detail.exams)
-        setConceptGroupList(detail.conceptGroups)
-        setTagList(detail.tags)
+    // Both -1 while the panel is in flight: 可用題數 reads -1 as "still
+    // loading", and the cached count below must not answer for the
+    // subject the user just left.
+    setQuestionCount(-1)
+    setUnfilteredCount(null)
+    // One request for the whole panel -- the exam/tag/concept lists, the
+    // 題型 this subject can serve, and its unfiltered question count. The
+    // last two are the only things on this screen that `subject/:id`
+    // cannot answer, and asking for them separately made picking a 科目
+    // three requests instead of one.
+    apiFetch<GetSubjectPracticeResponse>(`subject/${selectedSubjectId}/practice`)
+      .then((panel) => {
+        setExamList(panel.exams)
+        setConceptGroupList(panel.conceptGroups)
+        setTagList(panel.tags)
+        setAvailableTypes(panel.questionTypes)
+        setUnfilteredCount({ subjectId: selectedSubjectId, total: panel.questionCount })
+        setSelectedTypes((prev) => {
+          // prev itself back when nothing is dropped, rather than the
+          // array .filter() just built: an equal-but-new array still
+          // counts as a change, and selectedTypes is a dependency of the
+          // 可用題數 effect below, which would then ask for a count the
+          // response above already gave us.
+          const kept = prev.filter((t) => panel.questionTypes.includes(t))
+          return kept.length === prev.length ? prev : kept
+        })
       })
       .catch(console.error)
   }, [selectedSubjectId])
 
-  const prevSubjectIdForCountRef = useRef(selectedSubjectId)
+  // This page's order, narrowed to what the subject has. Empty until that
+  // request lands, and a single entry is left unrendered below: filtering
+  // by the only 題型 a subject has selects exactly the same questions as
+  // not filtering at all.
+  const typeFilters = useMemo(
+    () => QUESTION_TYPE_FILTERS.filter((t) => availableTypes.includes(t)),
+    [availableTypes],
+  )
 
   useEffect(() => {
-    const subjectJustChanged = prevSubjectIdForCountRef.current !== selectedSubjectId
-    prevSubjectIdForCountRef.current = selectedSubjectId
     if (!selectedSubjectId) return
-    // when the subject changes, the effect above resets the filter arrays right after this
-    // render, which will re-trigger this effect with the cleared filters — skip this pass to
-    // avoid firing the request twice (once with the previous subject's stale filters)
-    if (subjectJustChanged) return
+    // Nothing to ask until this subject's panel has landed. It is also
+    // what keeps a subject change down to the one request above: the
+    // effect that clears the exam/concept/tag arrays re-runs this one,
+    // and the panel is where the number for the cleared state comes from.
+    if (unfilteredCount?.subjectId !== selectedSubjectId) return
+    // No filter chosen, including right after 清空: the panel already
+    // reported this number, so asking the server again would be a second
+    // request for an answer we are holding.
+    if (
+      selectedExamIds.length === 0 &&
+      selectedConceptIds.length === 0 &&
+      selectedTagIds.length === 0 &&
+      selectedTypes.length === 0
+    ) {
+      setQuestionCount(unfilteredCount.total)
+      return
+    }
     setQuestionCount(-1)
     apiFetch<GetQuestionCountResponse>('question/count', {
       subjectId: selectedSubjectId,
       examIds: selectedExamIds.length ? selectedExamIds.join(',') : undefined,
       conceptIds: selectedConceptIds.length ? selectedConceptIds.join(',') : undefined,
       tagIds: selectedTagIds.length ? selectedTagIds.join(',') : undefined,
+      types: selectedTypes.length ? selectedTypes.join(',') : undefined,
     })
       .then((res) => setQuestionCount(res.total))
       .catch(console.error)
-  }, [selectedSubjectId, selectedExamIds, selectedConceptIds, selectedTagIds])
+  }, [
+    selectedSubjectId,
+    unfilteredCount,
+    selectedExamIds,
+    selectedConceptIds,
+    selectedTagIds,
+    selectedTypes,
+  ])
 
   const fetchAdaptive = async () => {
     if (!selectedSubjectId) return
@@ -925,6 +992,7 @@ export default function AdaptiveClient({
         examIds: selectedExamIds.length ? selectedExamIds.join(',') : undefined,
         conceptIds: selectedConceptIds.length ? selectedConceptIds.join(',') : undefined,
         tagIds: selectedTagIds.length ? selectedTagIds.join(',') : undefined,
+        types: selectedTypes.length ? selectedTypes.join(',') : undefined,
         count: String(numQuestionsTarget),
       })
       setAdaptiveQuestion(results)
@@ -1002,6 +1070,7 @@ export default function AdaptiveClient({
     setSelectedExamIds([])
     setSelectedConceptIds([])
     setSelectedTagIds([])
+    setSelectedTypes([])
   }
 
   const filtersLocked = adaptiveQuestion.length > 0
@@ -1153,16 +1222,20 @@ export default function AdaptiveClient({
           </section>
         )}
 
-        {selectedSubjectId && (examList.length > 0 || conceptGroupList.length > 0 || tagList.length > 0) && (
+        {selectedSubjectId &&
+          (typeFilters.length > 1 ||
+            examList.length > 0 ||
+            conceptGroupList.length > 0 ||
+            tagList.length > 0) && (
           <section className={styles.section}>
             <div className="flex items-center gap-3">
               <div className={styles.sectionHeading}>
                 <FunnelPlus size={20} strokeWidth={2.5} className={styles.sectionIcon} />
                 <h2>進階篩選</h2>
               </div>
-              {(selectedExamIds.length > 0 || selectedConceptIds.length > 0 || selectedTagIds.length > 0) && !filtersLocked && (
+              {(selectedExamIds.length > 0 || selectedConceptIds.length > 0 || selectedTagIds.length > 0 || selectedTypes.length > 0) && !filtersLocked && (
                 <button
-                  onClick={() => { setSelectedExamIds([]); setSelectedConceptIds([]); setSelectedTagIds([]) }}
+                  onClick={() => { setSelectedExamIds([]); setSelectedConceptIds([]); setSelectedTagIds([]); setSelectedTypes([]) }}
                   className={`${styles.clearButton} flex items-center gap-1 rounded-lg px-2.5 py-1 text-sm transition`}
                 >
                   <svg className="icon-sm" width="16" height="16" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -1173,6 +1246,37 @@ export default function AdaptiveClient({
               )}
             </div>
             <div className={`${styles.card} ${styles.filterCard} ${filtersLocked ? styles.locked : ''}`}>
+
+              {/* 選擇題型 */}
+              {typeFilters.length > 1 && (
+                <div className={styles.filterGroup}>
+                  <span className={styles.filterLabel}>選擇題型 <span className={styles.filterHint}>（可複選）</span></span>
+                  <div className={styles.optionWrap}>
+                    {typeFilters.map((t) => {
+                      const checked = selectedTypes.includes(t)
+                      return (
+                        <button
+                          key={t}
+                          onClick={() =>
+                            setSelectedTypes((prev) =>
+                              checked ? prev.filter((x) => x !== t) : [...prev, t],
+                            )
+                          }
+                          aria-pressed={checked}
+                          className={`${styles.pillOption} ${styles.typeTone} ${checked ? styles.selected : ''}`}
+                        >
+                          {typeLabel[t] ?? t}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 分隔線 */}
+              {examList.length > 0 && (
+                <span aria-hidden="true" />
+              )}
 
               {/* 選擇試卷 */}
               {examList.length > 0 && (

@@ -8,6 +8,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { app } from 'src/app';
 import { closeDb, getDb } from 'src/db/client';
 import {
@@ -16,6 +17,7 @@ import {
   conceptTable,
   examSubjectTable,
   examTable,
+  questionTable,
   subjectCategoryTable,
   subjectTable,
   tagTable,
@@ -24,6 +26,7 @@ import { ADMIN_EMAILS } from 'src/middleware/adminAuth';
 import {
   getSubjectByIdResponseSchema,
   getSubjectListResponseSchema,
+  getSubjectPracticeResponseSchema,
   subjectCategoryResponseSchema,
   subjectSchema,
 } from 'src/routes/subject';
@@ -71,8 +74,40 @@ const putSubjectCategory = (id: number | string, body: unknown) =>
 // Cleared in FK-safe order: subject_category, exam_subject, tag, concept,
 // and concept_group all reference subject (concept via concept_group), so
 // they must go first.
+// Written straight into the table rather than through POST
+// /api/question: that route wants an exam and a concept this file's
+// subjects need not have, and GET /:id/practice reads only subject_id,
+// parent_id, enabled and type.
+const seedQuestion = async (
+  subjectId: number,
+  type: string,
+  options: { enabled?: boolean; parentId?: number } = {}
+) => {
+  const [{ insertId }] = await getDb()
+    .insert(questionTable)
+    .values({
+      uuid: randomUUID(),
+      subjectId,
+      type,
+      parentId: options.parentId ?? null,
+      enabled: options.enabled ?? true,
+      difficulty: 5,
+      adjustedDifficulty: 5,
+      createdAt: new Date(),
+    });
+  return insertId;
+};
+
+const getPractice = (id: number | string) => app.request(`/api/subject/${id}/practice`);
+
 const clearTables = async () => {
   const db = getDb();
+  // question references subject, and itself through parentId -- a bulk
+  // DELETE can reach a parent before a child still pointing at it, so
+  // null the self-references out first. Same concern, same fix as in
+  // regression/routes/question.test.ts.
+  await db.update(questionTable).set({ parentId: null });
+  await db.delete(questionTable);
   await db.delete(subjectCategoryTable);
   await db.delete(examSubjectTable);
   await db.delete(tagTable);
@@ -478,6 +513,160 @@ describe('subject routes', () => {
    * because it returned the row. These assertions are what keep it out
    * of a response described nowhere.
    */
+  describe('/:id/practice', () => {
+    it("carries the subject's filter lists, its servable types and its count", async () => {
+      const created = (await (await postSubject({ name: 'practice bundle' })).json()) as SubjectDto;
+      const db = getDb();
+      const [{ insertId: examId }] = await db
+        .insert(examTable)
+        .values({ name: 'practice exam', createdAt: new Date() });
+      await db.insert(examSubjectTable).values({ examId, subjectId: created.id });
+      const [{ insertId: tagId }] = await db
+        .insert(tagTable)
+        .values({ name: 'practice tag', subjectId: created.id, createdAt: new Date() });
+      const [{ insertId: groupId }] = await db
+        .insert(conceptGroupTable)
+        .values({ name: 'practice group', subjectId: created.id, createdAt: new Date() });
+      const [{ insertId: conceptId }] = await db
+        .insert(conceptTable)
+        .values({ name: 'practice concept', conceptGroupId: groupId, createdAt: new Date() });
+      await seedQuestion(created.id, 'SINGLE');
+      await seedQuestion(created.id, 'SINGLE');
+      await seedQuestion(created.id, 'TRUE_FALSE');
+
+      const res = await getPractice(created.id);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        exams: [{ id: examId, name: 'practice exam' }],
+        tags: [{ id: tagId, name: 'practice tag' }],
+        conceptGroups: [
+          {
+            id: groupId,
+            name: 'practice group',
+            concepts: [{ id: conceptId, name: 'practice concept' }],
+          },
+        ],
+        questionTypes: ['SINGLE', 'TRUE_FALSE'],
+        questionCount: 3,
+      });
+    });
+
+    // The three lists are the same query GET /:id answers with, so the
+    // practice page's exam/tag/concept filters and the admin "add
+    // questions" flow cannot drift apart.
+    it('reports the same three lists as GET /:id', async () => {
+      const created = (await (await postSubject({ name: 'same lists' })).json()) as SubjectDto;
+      const db = getDb();
+      const [{ insertId: examId }] = await db
+        .insert(examTable)
+        .values({ name: 'shared exam', createdAt: new Date() });
+      await db.insert(examSubjectTable).values({ examId, subjectId: created.id });
+      await db
+        .insert(tagTable)
+        .values({ name: 'shared tag', subjectId: created.id, createdAt: new Date() });
+      const [{ insertId: groupId }] = await db
+        .insert(conceptGroupTable)
+        .values({ name: 'shared group', subjectId: created.id, createdAt: new Date() });
+      await db
+        .insert(conceptTable)
+        .values({ name: 'shared concept', conceptGroupId: groupId, createdAt: new Date() });
+
+      const detail = (await (await app.request(`/api/subject/${created.id}`)).json()) as object;
+      const practice = (await (await getPractice(created.id)).json()) as Record<string, unknown>;
+      expect({
+        exams: practice.exams,
+        tags: practice.tags,
+        conceptGroups: practice.conceptGroups,
+      }).toEqual({
+        exams: (detail as Record<string, unknown>).exams,
+        tags: (detail as Record<string, unknown>).tags,
+        conceptGroups: (detail as Record<string, unknown>).conceptGroups,
+      });
+    });
+
+    it('is empty lists, no types and 0 for a subject with nothing on it', async () => {
+      const created = (await (await postSubject({ name: 'bare subject' })).json()) as SubjectDto;
+
+      const res = await getPractice(created.id);
+      expect(await res.json()).toEqual({
+        exams: [],
+        tags: [],
+        conceptGroups: [],
+        questionTypes: [],
+        questionCount: 0,
+      });
+    });
+
+    it('orders the types canonically, not by when the rows were written', async () => {
+      const created = (await (await postSubject({ name: 'type order' })).json()) as SubjectDto;
+      await seedQuestion(created.id, 'TRUE_FALSE');
+      await seedQuestion(created.id, 'CLOZE');
+      await seedQuestion(created.id, 'MULTIPLE');
+      await seedQuestion(created.id, 'SINGLE');
+
+      const body = (await (await getPractice(created.id)).json()) as { questionTypes: string[] };
+      expect(body.questionTypes).toEqual(['SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'CLOZE']);
+    });
+
+    // Both numbers sit behind the same gate GET /api/question/count uses,
+    // so the filter cannot offer an option that reports 0 available.
+    it('leaves out a type only a disabled question has, and does not count it', async () => {
+      const created = (await (await postSubject({ name: 'disabled type' })).json()) as SubjectDto;
+      await seedQuestion(created.id, 'SINGLE');
+      await seedQuestion(created.id, 'MULTIPLE', { enabled: false });
+
+      const res = await getPractice(created.id);
+      expect(await res.json()).toMatchObject({ questionTypes: ['SINGLE'], questionCount: 1 });
+    });
+
+    it("names a 題組 as GROUP and counts it once, not by its children", async () => {
+      const created = (await (await postSubject({ name: 'group subject' })).json()) as SubjectDto;
+      const groupId = await seedQuestion(created.id, 'GROUP');
+      await seedQuestion(created.id, 'SINGLE', { parentId: groupId });
+      await seedQuestion(created.id, 'SINGLE', { parentId: groupId });
+
+      const res = await getPractice(created.id);
+      expect(await res.json()).toMatchObject({ questionTypes: ['GROUP'], questionCount: 1 });
+    });
+
+    // question.type is a varchar older than the six-value validation, so
+    // a row can hold something GET /api/question/count would reject as a
+    // types filter. It is still a servable question, so it is still
+    // counted -- it just is not offered as an option that 400s on click.
+    it('drops a type outside the six from the options while still counting the row', async () => {
+      const created = (await (await postSubject({ name: 'legacy type' })).json()) as SubjectDto;
+      await seedQuestion(created.id, 'SINGLE');
+      await seedQuestion(created.id, 'ESSAY');
+
+      const res = await getPractice(created.id);
+      expect(await res.json()).toMatchObject({ questionTypes: ['SINGLE'], questionCount: 2 });
+    });
+
+    it("ignores another subject's questions", async () => {
+      const mine = (await (await postSubject({ name: 'mine' })).json()) as SubjectDto;
+      const other = (await (await postSubject({ name: 'other' })).json()) as SubjectDto;
+      await seedQuestion(mine.id, 'SINGLE');
+      await seedQuestion(other.id, 'MULTIPLE');
+      await seedQuestion(other.id, 'MULTIPLE');
+
+      const res = await getPractice(mine.id);
+      expect(await res.json()).toMatchObject({ questionTypes: ['SINGLE'], questionCount: 1 });
+    });
+
+    it('404s for an unknown subject id rather than reporting an empty one', async () => {
+      const res = await getPractice(999999);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toMatchObject({ status: 404, name: 'NotFoundError' });
+    });
+
+    it('leaves the read ungated even with no valid identity', async () => {
+      const created = (await (await postSubject({ name: 'ungated practice' })).json()) as SubjectDto;
+      vi.mocked(verifyIdToken).mockResolvedValue(null);
+      const res = await getPractice(created.id);
+      expect(res.status).toBe(200);
+    });
+  });
+
   describe('the OpenAPI document', () => {
     it('describes exactly what the list and the writes send', async () => {
       const created = (await (
@@ -543,6 +732,52 @@ describe('subject routes', () => {
         'id',
         'name',
         'sortOrder',
+        'tags',
+      ]);
+
+      const record = body as {
+        exams: object[];
+        tags: object[];
+        conceptGroups: { concepts: object[] }[];
+      };
+      expect(Object.keys(record.exams[0]).sort()).toEqual(['id', 'name']);
+      expect(Object.keys(record.tags[0]).sort()).toEqual(['id', 'name']);
+      expect(Object.keys(record.conceptGroups[0]).sort()).toEqual(['concepts', 'id', 'name']);
+      expect(Object.keys(record.conceptGroups[0].concepts[0]).sort()).toEqual(['id', 'name']);
+    });
+
+    it('describes exactly what the practice bundle sends', async () => {
+      const created = (await (
+        await postSubject({ name: 'documented practice' })
+      ).json()) as SubjectDto;
+      const db = getDb();
+      const [{ insertId: examId }] = await db
+        .insert(examTable)
+        .values({ name: 'an exam', createdAt: new Date() });
+      await db.insert(examSubjectTable).values({ examId, subjectId: created.id });
+      await db
+        .insert(tagTable)
+        .values({ subjectId: created.id, name: 'a tag', createdAt: new Date() });
+      const [{ insertId: groupId }] = await db
+        .insert(conceptGroupTable)
+        .values({ subjectId: created.id, name: 'a group', createdAt: new Date() });
+      await db
+        .insert(conceptTable)
+        .values({ conceptGroupId: groupId, name: 'a concept', createdAt: new Date() });
+      await seedQuestion(created.id, 'SINGLE');
+
+      const body: unknown = await (await getPractice(created.id)).json();
+
+      const parsed = getSubjectPracticeResponseSchema.safeParse(body);
+      expect(parsed.error?.issues ?? []).toEqual([]);
+      expect(parsed.success).toBe(true);
+      // No subject fields: the page clicked the name out of a list it
+      // already had, so the bundle carries only what it cannot derive.
+      expect(Object.keys(body as object).sort()).toEqual([
+        'conceptGroups',
+        'exams',
+        'questionCount',
+        'questionTypes',
         'tags',
       ]);
 

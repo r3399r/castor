@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS castor.question (
     -- A group's children carry the same value as their parent, but only
     -- the parent is ever filtered on -- children are reached through it.
     enabled TINYINT NOT NULL DEFAULT 0,
-    type VARCHAR(255) NOT NULL, -- GROUP, SINGLE, MULTIPLE, TRUE_FALSE, FILL
+    type VARCHAR(255) NOT NULL, -- GROUP, SINGLE, MULTIPLE, TRUE_FALSE, FILL, CLOZE
     sort_order INT NULL, -- for GROUP
     content TEXT NULL,
     options VARCHAR(255) NULL, -- A|B|C|D or True|False or 0|1|2|3

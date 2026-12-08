@@ -30,6 +30,10 @@ import {
   buildQuestionExtractPrompt,
   QUESTION_EXTRACT_INSTRUCTION,
 } from 'src/lib/questionPrompt';
+import {
+  CHILD_QUESTION_TYPE_ENUM,
+  QUESTION_TYPE_ENUM,
+} from 'src/lib/questionType';
 import { UserEnv } from 'src/middleware/requireUser';
 import { TransactionEnv } from 'src/middleware/transaction';
 import { BadGatewayError, BadRequestError, NotFoundError } from 'src/model/error';
@@ -108,7 +112,7 @@ type Db = TransactionEnv['Variables']['db'];
  * the admin page cannot round-trip.
  */
 export const childQuestionSchema = z.object({
-  type: z.enum(['SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL']),
+  type: z.enum(CHILD_QUESTION_TYPE_ENUM),
   sortOrder: z.number().int().min(0),
   content: z.string().min(1),
   options: z.string().min(1),
@@ -129,7 +133,7 @@ export const childQuestionSchema = z.object({
 // persisted -- there's no column for it on the question table, matching
 // the legacy createQuestion's behavior of silently dropping it too.
 const questionItemSchema = z.object({
-  type: z.enum(['GROUP', 'SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL', 'CLOZE']),
+  type: z.enum(QUESTION_TYPE_ENUM),
   content: z.string().optional(),
   options: z.string().optional(),
   answer: z.string().optional(),
@@ -157,7 +161,7 @@ export const questionBodySchema = z.object({
 // those links. Tag/concept links get their own relation endpoints below,
 // same split as subject's PUT /:id vs PUT /:id/category.
 export const questionUpdateBodySchema = z.object({
-  type: z.enum(['GROUP', 'SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL', 'CLOZE']),
+  type: z.enum(QUESTION_TYPE_ENUM),
   content: z.string().optional(),
   options: z.string().optional(),
   answer: z.string().optional(),
@@ -254,7 +258,7 @@ export const questionImageBodySchema = z.object({
 // because the prompt's GROUP example emits explicit nulls for the fields
 // that don't apply to a group parent.
 const aiChildQuestionSchema = z.object({
-  type: z.enum(['SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL']),
+  type: z.enum(CHILD_QUESTION_TYPE_ENUM),
   sortOrder: z.number().int().min(0),
   content: z.string().min(1),
   options: z.string().min(1),
@@ -269,7 +273,7 @@ const aiChildQuestionSchema = z.object({
 });
 
 const aiQuestionSchema = z.object({
-  type: z.enum(['GROUP', 'SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL', 'CLOZE']),
+  type: z.enum(QUESTION_TYPE_ENUM),
   content: z.string().min(1),
   options: z.string().nullish(),
   answer: z.string().nullish(),
@@ -298,15 +302,12 @@ export const questionImageAiSchema = z.array(aiQuestionSchema);
 // accepts. Nullable fields are modelled as simply "not required" here --
 // that subset has no clean nullable, and the zod schema's .nullish()
 // tolerates an explicit null anyway if one slips through.
-const QUESTION_TYPE_ENUM = ['GROUP', 'SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL', 'CLOZE'];
-const CHILD_QUESTION_TYPE_ENUM = ['SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL'];
-
 export const questionImageResponseJsonSchema = {
   type: 'array',
   items: {
     type: 'object',
     properties: {
-      type: { type: 'string', enum: QUESTION_TYPE_ENUM },
+      type: { type: 'string', enum: [...QUESTION_TYPE_ENUM] },
       content: { type: 'string' },
       options: { type: 'string' },
       answer: { type: 'string' },
@@ -318,7 +319,7 @@ export const questionImageResponseJsonSchema = {
         items: {
           type: 'object',
           properties: {
-            type: { type: 'string', enum: CHILD_QUESTION_TYPE_ENUM },
+            type: { type: 'string', enum: [...CHILD_QUESTION_TYPE_ENUM] },
             sortOrder: { type: 'integer', minimum: 0 },
             content: { type: 'string' },
             options: { type: 'string' },
@@ -408,11 +409,39 @@ export const questionImagePromptQuerySchema = z.object({
   note: z.string().optional(),
 });
 
+// A practice session's 題型 filter, comma-joined ("SINGLE,MULTIPLE").
+//
+// Unlike the exam/concept/tag filters these are not ids but the
+// question.type values themselves, so they are checked against the six
+// known types rather than passed through: an unknown type is a client
+// bug, and matching nothing would hide it behind a page that merely says
+// no questions are available.
+//
+// Matched against the type of the row actually served, which for a 題組
+// is GROUP -- picking 單選題 does not pull in a 題組 whose children are
+// all SINGLE, and GROUP is its own filter option.
+export const parseTypeList = (value: string | undefined) =>
+  value
+    ? value
+        .split(',')
+        .map((type) => type.trim())
+        .filter((type) => type !== '')
+    : [];
+
+const questionTypesParamSchema = z
+  .string()
+  .refine(
+    (value) => parseTypeList(value).every((type) => QUESTION_TYPE_ENUM.some((known) => known === type)),
+    `types must be a comma-joined list of ${QUESTION_TYPE_ENUM.join(', ')}`
+  )
+  .optional();
+
 export const questionCountQuerySchema = z.object({
   subjectId: z.coerce.number().int().positive(),
   examIds: z.string().optional(),
   conceptIds: z.string().optional(),
   tagIds: z.string().optional(),
+  types: questionTypesParamSchema,
 });
 
 // Exported for reuse by /reply, which resolves the same comma-joined
@@ -429,6 +458,7 @@ export const questionAdaptiveQuerySchema = z.object({
   examIds: z.string().optional(),
   conceptIds: z.string().optional(),
   tagIds: z.string().optional(),
+  types: questionTypesParamSchema,
   count: z.coerce.number().int().positive().max(50).optional().default(1),
 });
 
@@ -1111,7 +1141,7 @@ const countDoc = describeRoute({
       description: 'The count',
       content: { 'application/json': { schema: resolver(getQuestionCountResponseSchema) } },
     },
-    400: { description: 'subjectId missing, or a malformed id list' },
+    400: { description: 'subjectId missing, or a malformed id or type list' },
   },
 });
 
@@ -1125,7 +1155,7 @@ const adaptiveDoc = describeRoute({
       description: 'Up to `count` questions, answers masked',
       content: { 'application/json': { schema: resolver(getQuestionAdaptiveResponseSchema) } },
     },
-    400: { description: 'subjectId missing, a malformed id list, or a count beyond 50' },
+    400: { description: 'subjectId missing, a malformed id or type list, or a count beyond 50' },
     401: { description: 'No valid identity' },
   },
 });
@@ -1494,9 +1524,9 @@ export const question = new Hono<UserEnv>()
     } satisfies z.infer<typeof getQuestionListResponseSchema>);
   })
   .get('/count', countDoc, zValidator('query', questionCountQuerySchema), async (c) => {
-    const { subjectId, examIds, conceptIds, tagIds } = c.req.valid('query');
+    const { subjectId, examIds, conceptIds, tagIds, types } = c.req.valid('query');
     console.log(
-      `GET /api/question/count subjectId=${subjectId} examIds=${examIds ?? ''} conceptIds=${conceptIds ?? ''} tagIds=${tagIds ?? ''}`
+      `GET /api/question/count subjectId=${subjectId} examIds=${examIds ?? ''} conceptIds=${conceptIds ?? ''} tagIds=${tagIds ?? ''} types=${types ?? ''}`
     );
     const db = c.get('db');
 
@@ -1509,6 +1539,11 @@ export const question = new Hono<UserEnv>()
       eq(questionTable.enabled, true),
       eq(questionTable.subjectId, subjectId),
     ];
+
+    // The 題型 filter needs none of the link-table work below: type is a
+    // column on the row being counted, so it goes straight into the WHERE.
+    const typeList = parseTypeList(types);
+    if (typeList.length > 0) conditions.push(inArray(questionTable.type, typeList));
 
     // Each filter is resolved to a question-id set first (rather than
     // joining the link tables directly), so a question matching multiple
@@ -1548,9 +1583,9 @@ export const question = new Hono<UserEnv>()
     return c.json({ total } satisfies z.infer<typeof getQuestionCountResponseSchema>);
   })
   .get('/adaptive', adaptiveDoc, zValidator('query', questionAdaptiveQuerySchema), async (c) => {
-    const { subjectId, examIds, conceptIds, tagIds, count: requiredCount } = c.req.valid('query');
+    const { subjectId, examIds, conceptIds, tagIds, types, count: requiredCount } = c.req.valid('query');
     console.log(
-      `GET /api/question/adaptive subjectId=${subjectId} examIds=${examIds ?? ''} conceptIds=${conceptIds ?? ''} tagIds=${tagIds ?? ''} count=${requiredCount}`
+      `GET /api/question/adaptive subjectId=${subjectId} examIds=${examIds ?? ''} conceptIds=${conceptIds ?? ''} tagIds=${tagIds ?? ''} types=${types ?? ''} count=${requiredCount}`
     );
     const db = c.get('db');
     const user = c.get('user');
@@ -1593,8 +1628,8 @@ export const question = new Hono<UserEnv>()
 
     const totalQuestions = [...conceptWeights.values()].reduce((a, b) => a + b, 0);
 
-    // The exam/tag filters, resolved to question-id sets once. Needed in
-    // two places below -- the pending-reply match and the per-concept
+    // The exam/tag/type filters, resolved to question-id sets once. Needed
+    // in two places below -- the pending-reply match and the per-concept
     // candidate pools -- which is why they are built up here rather than
     // next to the first of those.
     let examQuestionIds: Set<number> | null = null;
@@ -1614,6 +1649,28 @@ export const question = new Hono<UserEnv>()
         .from(questionTagTable)
         .where(inArray(questionTagTable.tagId, tagIdList));
       tagQuestionIds = new Set(rows.map((r) => r.questionId));
+    }
+    // The 題型 filter. /count can push this straight into its WHERE, but
+    // here it has to become an id set like the other two: the pending-reply
+    // match works off ids, and the per-concept pool sizes that decide
+    // weightedTake have to already account for it (see allowedIdsByConcept
+    // below). Scoped to this subject's top-level rows, the only ones
+    // selection ever serves, so the set stays as small as the pools it
+    // filters.
+    let typeQuestionIds: Set<number> | null = null;
+    const typeList = parseTypeList(types);
+    if (typeList.length > 0) {
+      const rows = await db
+        .select({ id: questionTable.id })
+        .from(questionTable)
+        .where(
+          and(
+            eq(questionTable.subjectId, subjectId),
+            isNull(questionTable.parentId),
+            inArray(questionTable.type, typeList)
+          )
+        );
+      typeQuestionIds = new Set(rows.map((r) => r.id));
     }
 
     // Pending replies: questions already served to this user for this
@@ -1656,6 +1713,7 @@ export const question = new Hono<UserEnv>()
         // the user practices somewhere it does belong.
         if (examQuestionIds && !examQuestionIds.has(pending.questionId)) continue;
         if (tagQuestionIds && !tagQuestionIds.has(pending.questionId)) continue;
+        if (typeQuestionIds && !typeQuestionIds.has(pending.questionId)) continue;
         const questionConcepts = conceptsByQuestion.get(pending.questionId) ?? [];
         if (questionConcepts.some((cid) => conceptWeights.has(cid)))
           matchedPendingIds.push(pending.questionId);
@@ -1734,6 +1792,7 @@ export const question = new Hono<UserEnv>()
         let allowedIds = questionIdsByConcept.get(conceptId) ?? [];
         if (examQuestionIds) allowedIds = allowedIds.filter((id) => examQuestionIds!.has(id));
         if (tagQuestionIds) allowedIds = allowedIds.filter((id) => tagQuestionIds!.has(id));
+        if (typeQuestionIds) allowedIds = allowedIds.filter((id) => typeQuestionIds!.has(id));
         if (allowedIds.length === 0) continue;
         allowedIdsByConcept.set(conceptId, allowedIds);
         filteredTotal += allowedIds.length;

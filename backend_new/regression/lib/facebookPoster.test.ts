@@ -60,9 +60,9 @@ const clearTables = async () => {
 };
 
 // Seeds a subject linked to a category, with one exam, one tag, and one
-// concept -- everything buildCaption pulls hashtags from, plus a
-// question row directly (bypassing the admin API since none of this
-// needs its validation).
+// concept in one concept group -- everything buildCaption pulls hashtags
+// from, plus a question row directly (bypassing the admin API since none
+// of this needs its validation).
 const seedFixture = async () => {
   const db = getDb();
   const [{ insertId: categoryId }] = await db.insert(categoryTable).values({ name: 'fixture category', createdAt: new Date() });
@@ -73,7 +73,7 @@ const seedFixture = async () => {
   const [{ insertId: tagId }] = await db.insert(tagTable).values({ name: 'fixture tag', subjectId, createdAt: new Date() });
   const [{ insertId: groupId }] = await db.insert(conceptGroupTable).values({ name: 'fixture group', subjectId, createdAt: new Date() });
   const [{ insertId: conceptId }] = await db.insert(conceptTable).values({ name: 'fixture concept', conceptGroupId: groupId, createdAt: new Date() });
-  return { categoryId, subjectId, examId, tagId, conceptId };
+  return { categoryId, subjectId, examId, tagId, groupId, conceptId };
 };
 
 const insertQuestion = async (
@@ -165,12 +165,45 @@ describe('facebookPoster', () => {
       expect(body.get('caption')).toContain('#fixturesubject');
       expect(body.get('caption')).toContain('#fixtureexam');
       expect(body.get('caption')).toContain('#fixturetag');
+      expect(body.get('caption')).toContain('#fixturegroup');
       expect(body.get('caption')).toContain('#fixtureconcept');
+      // Broadest term first, and a concept's group ahead of the concept.
+      expect(body.get('caption')).toBe(
+        '#fixturecategory #fixturesubject #fixtureexam #fixturetag #fixturegroup #fixtureconcept'
+      );
 
       const [updated] = await getDb().select().from(questionTable).where(eq(questionTable.id, questionId));
       expect(updated.fbPostId).toBe('page_post123');
 
       expect(deleteS3File).toHaveBeenCalledWith('questions/abc.png');
+    });
+
+    // A question normally links several concepts of the same group, and
+    // the group name comes back once per concept.
+    it('names a shared concept group only once in the caption', async () => {
+      const { subjectId, groupId, conceptId } = await seedFixture();
+      const db = getDb();
+      const [{ insertId: otherConceptId }] = await db
+        .insert(conceptTable)
+        .values({ name: 'second concept', conceptGroupId: groupId, createdAt: new Date() });
+      const questionId = await insertQuestion(subjectId, { content: '<p>hello</p>' });
+      await db
+        .insert(questionConceptTable)
+        .values([{ questionId, conceptId }, { questionId, conceptId: otherConceptId }]);
+
+      vi.mocked(htmlToS3Url).mockResolvedValue({ url: 'https://s3.example.com/img.png', key: 'questions/abc.png' });
+      vi.mocked(fetch).mockResolvedValue(
+        new Response(JSON.stringify({ post_id: 'page_post123' }), { status: 200 })
+      );
+
+      await processNextQuestion(getDb());
+
+      const caption = new URLSearchParams(vi.mocked(fetch).mock.calls[0][1]!.body as string).get(
+        'caption'
+      ) as string;
+      expect(caption.split('#fixturegroup').length - 1).toBe(1);
+      expect(caption).toContain('#fixtureconcept');
+      expect(caption).toContain('#secondconcept');
     });
 
     it("includes a GROUP question's children content, sorted, in the rendered HTML", async () => {
@@ -372,6 +405,7 @@ describe('facebookPoster', () => {
         // which is the whole reason this path exists.
         expect(vi.mocked(fetch).mock.calls[0][0]).toBe('https://graph.facebook.com/page_post123');
         expect(captionOf(0).get('message')).toContain('#fixturetag');
+        expect(captionOf(0).get('message')).toContain('#fixturegroup');
         expect(captionOf(0).get('message')).toContain('#fixtureconcept');
         expect(captionOf(0).get('url')).toBeNull();
         // Nothing is re-rendered or re-uploaded for a caption-only edit.
