@@ -30,6 +30,10 @@ import {
   buildQuestionExtractPrompt,
   QUESTION_EXTRACT_INSTRUCTION,
 } from 'src/lib/questionPrompt';
+import {
+  CHILD_QUESTION_TYPE_ENUM,
+  QUESTION_TYPE_ENUM,
+} from 'src/lib/questionType';
 import { UserEnv } from 'src/middleware/requireUser';
 import { TransactionEnv } from 'src/middleware/transaction';
 import { BadGatewayError, BadRequestError, NotFoundError } from 'src/model/error';
@@ -99,33 +103,6 @@ const assertClozeBlanksMatchAnswer = (
 };
 
 type Db = TransactionEnv['Variables']['db'];
-
-/**
- * The values question.type takes, and the subset a 題組's sub-question
- * may be: GROUP is excluded because a 題組 does not nest, CLOZE because
- * its blanks live on the one row.
- *
- * Every write schema below builds its enum from these, and so does the
- * JSON Schema handed to Gemini, so each list exists once in this file
- * rather than once per schema. Read paths deliberately do not narrow to
- * it -- see questionTypeSchema, further down, for why a *response* cannot
- * promise one of these.
- *
- * Declared as const so z.enum accepts them; a membership test against a
- * plain string uses .some(), which needs no cast.
- *
- * Exported for questionPrompt.sync.test.ts, which holds the extraction
- * prompt's own type lists against these.
- */
-export const QUESTION_TYPE_ENUM = [
-  'GROUP',
-  'SINGLE',
-  'MULTIPLE',
-  'TRUE_FALSE',
-  'FILL',
-  'CLOZE',
-] as const;
-export const CHILD_QUESTION_TYPE_ENUM = ['SINGLE', 'MULTIPLE', 'TRUE_FALSE', 'FILL'] as const;
 
 /**
  * One sub-question of a 題組.
@@ -465,18 +442,6 @@ export const questionCountQuerySchema = z.object({
   conceptIds: z.string().optional(),
   tagIds: z.string().optional(),
   types: questionTypesParamSchema,
-});
-
-// The subject's own 題型 list, behind the practice page's 題型 filter so
-// the options it offers are the types that subject actually has servable
-// questions for -- a subject with no 填空題 is not offered 填空題.
-//
-// subjectId only, deliberately not narrowed by the exam/concept/tag
-// filters as well: those change as the user clicks, so the option set
-// would shift under the cursor, and it would cost this query on every
-// toggle instead of once per subject.
-export const questionTypesQuerySchema = z.object({
-  subjectId: z.coerce.number().int().positive(),
 });
 
 // Exported for reuse by /reply, which resolves the same comma-joined
@@ -1041,14 +1006,6 @@ export const getQuestionCountResponseSchema = z.object({
     ),
 });
 
-export const getQuestionTypesResponseSchema = z.object({
-  types: z
-    .array(z.string())
-    .describe(
-      "The question.type values this subject has servable questions for, by the same definition /count uses -- enabled, top-level, a 題組 as GROUP. In the canonical type order, and never a value /count would reject"
-    ),
-});
-
 export const getQuestionAdaptiveResponseSchema = z
   .array(questionDetailSchema)
   .describe(
@@ -1185,19 +1142,6 @@ const countDoc = describeRoute({
       content: { 'application/json': { schema: resolver(getQuestionCountResponseSchema) } },
     },
     400: { description: 'subjectId missing, or a malformed id or type list' },
-  },
-});
-
-const typesDoc = describeRoute({
-  summary: 'Which 題型 a subject has questions for',
-  description: `${READ_OPEN} Fills the practice page's 題型 filter, so it only offers types that subject can actually serve. Scoped the same way as /count: enabled, top-level, a 題組 as GROUP.`,
-  tags: ['question'],
-  responses: {
-    200: {
-      description: 'The types, in canonical order',
-      content: { 'application/json': { schema: resolver(getQuestionTypesResponseSchema) } },
-    },
-    400: { description: 'subjectId missing or malformed' },
   },
 });
 
@@ -1637,34 +1581,6 @@ export const question = new Hono<UserEnv>()
       .where(and(...conditions));
 
     return c.json({ total } satisfies z.infer<typeof getQuestionCountResponseSchema>);
-  })
-  .get('/type', typesDoc, zValidator('query', questionTypesQuerySchema), async (c) => {
-    const { subjectId } = c.req.valid('query');
-    console.log(`GET /api/question/type subjectId=${subjectId}`);
-    const db = c.get('db');
-
-    // The same gate /count counts under -- enabled, top-level -- so the
-    // filter can never offer an option that then reports 0 available.
-    const rows = await db
-      .selectDistinct({ type: questionTable.type })
-      .from(questionTable)
-      .where(
-        and(
-          isNull(questionTable.parentId),
-          eq(questionTable.enabled, true),
-          eq(questionTable.subjectId, subjectId)
-        )
-      );
-
-    // Intersected with the known types rather than handed back raw, which
-    // does two things: it fixes the order (the DB's is arbitrary), and it
-    // drops any legacy value sitting in this varchar column, which /count
-    // would reject with a 400 if the page sent it straight back as a
-    // filter.
-    const found = new Set(rows.map((row) => row.type));
-    return c.json({
-      types: QUESTION_TYPE_ENUM.filter((type) => found.has(type)),
-    } satisfies z.infer<typeof getQuestionTypesResponseSchema>);
   })
   .get('/adaptive', adaptiveDoc, zValidator('query', questionAdaptiveQuerySchema), async (c) => {
     const { subjectId, examIds, conceptIds, tagIds, types, count: requiredCount } = c.req.valid('query');

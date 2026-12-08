@@ -1,6 +1,6 @@
 import 'zod-openapi/extend';
 import { zValidator } from '@hono/zod-validator';
-import { asc, count, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { describeRoute, resolver } from 'hono-openapi';
 import { z } from 'zod';
@@ -10,11 +10,13 @@ import {
   conceptTable,
   examSubjectTable,
   examTable,
+  questionTable,
   subjectCategoryTable,
   subjectTable,
   tagTable,
 } from 'src/db/schema';
 import { DEFAULT_LIMIT, genPagination, MAX_LIMIT, paginationSchema } from 'src/lib/paginator';
+import { QUESTION_TYPE_ENUM } from 'src/lib/questionType';
 import { TransactionEnv } from 'src/middleware/transaction';
 import { NotFoundError } from 'src/model/error';
 
@@ -110,6 +112,39 @@ export const getSubjectByIdResponseSchema = subjectSchema.extend({
   conceptGroups: z.array(namedSchema.extend({ concepts: z.array(namedSchema) })),
 });
 
+/**
+ * What the practice page needs to draw its filter panel for one subject,
+ * in one request.
+ *
+ * The same three lists GET /:id carries, plus the two things that page
+ * wants and a subject cannot answer: which 題型 it can serve, and its
+ * question count with nothing filtered. Fetched separately they made
+ * picking a 科目 three requests, the other two being GET /:id and an
+ * unfiltered GET /api/question/count. Not folded into GET /:id itself
+ * because the admin pages fetch that one per row they preview or edit,
+ * and would pay for two aggregates they never read.
+ *
+ * No subject fields: the page already has the name from the list it just
+ * clicked. The 404 stays, so a bad id is not reported as a subject that
+ * happens to hold nothing.
+ */
+export const getSubjectPracticeResponseSchema = z.object({
+  exams: z.array(namedSchema),
+  tags: z.array(namedSchema),
+  conceptGroups: z.array(namedSchema.extend({ concepts: z.array(namedSchema) })),
+  questionTypes: z
+    .array(z.string())
+    .describe(
+      "The question.type values this subject has servable questions for, scoped exactly as questionCount is. In the canonical type order, and never a value GET /api/question/count would reject as a types filter -- the column is a varchar older than that validation, so a legacy value is dropped here rather than offered as an option that 400s when clicked"
+    ),
+  questionCount: z
+    .number()
+    .int()
+    .describe(
+      'Servable top-level questions in this subject with no filter applied: enabled only, and a 題組 counts once. The same definition GET /api/question/count uses, so the page can show this until the user narrows something and only then ask that endpoint'
+    ),
+});
+
 export const subjectCategoryResponseSchema = z.object({
   categoryIds: z.array(z.number().int()),
 });
@@ -151,6 +186,20 @@ const getDoc = describeRoute({
     200: {
       description: 'The subject and its three lists',
       content: { 'application/json': { schema: resolver(getSubjectByIdResponseSchema) } },
+    },
+    404: { description: 'No such subject' },
+  },
+});
+
+const getPracticeDoc = describeRoute({
+  summary: "One subject's filter panel for the practice page",
+  description:
+    "Reads here need no credentials: `adminAuth` gates POST/PUT/DELETE only. GET /:id's three lists plus the subject's servable 題型 and its unfiltered question count, so choosing a 科目 is one request rather than three. Both of those are scoped like GET /api/question/count: enabled, top-level, a 題組 once.",
+  tags: ['subject'],
+  responses: {
+    200: {
+      description: 'The three lists, the types and the count',
+      content: { 'application/json': { schema: resolver(getSubjectPracticeResponseSchema) } },
     },
     404: { description: 'No such subject' },
   },
@@ -230,6 +279,60 @@ const putCategoryDoc = describeRoute({
   },
 });
 
+type Db = TransactionEnv['Variables']['db'];
+
+/**
+ * A subject's exams, tags and concept groups.
+ *
+ * Shared by GET /:id -- where the "add questions" flow needs all three
+ * for one subject up front -- and GET /:id/practice, where they are the
+ * practice page's exam, tag and concept filters. Written once because
+ * the two must agree: a list that differed between them would read as a
+ * filter the admin page cannot assign, or the reverse.
+ *
+ * Kept as separate queries, rather than joined into the caller's subject
+ * query, so none of them can fan out and duplicate rows in another.
+ */
+const loadSubjectLists = async (db: Db, id: number) => {
+  const exams = await db
+    .select({ id: examTable.id, name: examTable.name })
+    .from(examTable)
+    .innerJoin(examSubjectTable, eq(examSubjectTable.examId, examTable.id))
+    .where(eq(examSubjectTable.subjectId, id));
+
+  const tags = await db
+    .select({ id: tagTable.id, name: tagTable.name })
+    .from(tagTable)
+    .where(eq(tagTable.subjectId, id));
+
+  const conceptRows = await db
+    .select({
+      groupId: conceptGroupTable.id,
+      groupName: conceptGroupTable.name,
+      conceptId: conceptTable.id,
+      conceptName: conceptTable.name,
+    })
+    .from(conceptGroupTable)
+    .leftJoin(conceptTable, eq(conceptTable.conceptGroupId, conceptGroupTable.id))
+    .where(eq(conceptGroupTable.subjectId, id));
+  const conceptGroupById = new Map<
+    number,
+    { id: number; name: string; concepts: { id: number; name: string }[] }
+  >();
+  for (const row of conceptRows) {
+    const group = conceptGroupById.get(row.groupId) ?? {
+      id: row.groupId,
+      name: row.groupName,
+      concepts: [],
+    };
+    if (row.conceptId !== null)
+      group.concepts.push({ id: row.conceptId, name: row.conceptName! });
+    conceptGroupById.set(row.groupId, group);
+  }
+
+  return { exams, tags, conceptGroups: [...conceptGroupById.values()] };
+};
+
 export const subject = new Hono<TransactionEnv>()
   .get('/', listDoc, zValidator('query', subjectListQuerySchema), async (c) => {
     const { limit, offset, sort, order } = c.req.valid('query');
@@ -284,55 +387,47 @@ export const subject = new Hono<TransactionEnv>()
     if (found === undefined)
       throw new NotFoundError(`subject ${id} not found`);
 
-    // Bundled for the "add questions" flow, which needs all three lists
-    // for this one subject up front -- kept as separate queries (rather
-    // than joined into the subject query above) so none of them can fan
-    // out and duplicate rows in another.
-    const exams = await db
-      .select({ id: examTable.id, name: examTable.name })
-      .from(examTable)
-      .innerJoin(examSubjectTable, eq(examSubjectTable.examId, examTable.id))
-      .where(eq(examSubjectTable.subjectId, id));
-
-    const tags = await db
-      .select({ id: tagTable.id, name: tagTable.name })
-      .from(tagTable)
-      .where(eq(tagTable.subjectId, id));
-
-    const conceptRows = await db
-      .select({
-        groupId: conceptGroupTable.id,
-        groupName: conceptGroupTable.name,
-        conceptId: conceptTable.id,
-        conceptName: conceptTable.name,
-      })
-      .from(conceptGroupTable)
-      .leftJoin(
-        conceptTable,
-        eq(conceptTable.conceptGroupId, conceptGroupTable.id)
-      )
-      .where(eq(conceptGroupTable.subjectId, id));
-    const conceptGroupById = new Map<
-      number,
-      { id: number; name: string; concepts: { id: number; name: string }[] }
-    >();
-    for (const row of conceptRows) {
-      const group = conceptGroupById.get(row.groupId) ?? {
-        id: row.groupId,
-        name: row.groupName,
-        concepts: [],
-      };
-      if (row.conceptId !== null)
-        group.concepts.push({ id: row.conceptId, name: row.conceptName! });
-      conceptGroupById.set(row.groupId, group);
-    }
-
     return c.json({
       ...toSubjectDto(found),
-      exams,
-      tags,
-      conceptGroups: [...conceptGroupById.values()],
+      ...(await loadSubjectLists(db, id)),
     } satisfies z.infer<typeof getSubjectByIdResponseSchema>);
+  })
+  .get('/:id/practice', getPracticeDoc, async (c) => {
+    const id = Number(c.req.param('id'));
+    console.log(`GET /api/subject/${id}/practice`);
+    const db = c.get('db');
+    const [found] = await db
+      .select({ id: subjectTable.id })
+      .from(subjectTable)
+      .where(eq(subjectTable.id, id));
+    if (found === undefined)
+      throw new NotFoundError(`subject ${id} not found`);
+
+    // What makes a question servable, and the one definition both numbers
+    // below are counted under: the same gate GET /api/question/count uses,
+    // so neither can offer a filter option that then reports 0 available.
+    const servable = and(
+      isNull(questionTable.parentId),
+      eq(questionTable.enabled, true),
+      eq(questionTable.subjectId, id)
+    );
+
+    const [lists, typeRows, [{ total }]] = await Promise.all([
+      loadSubjectLists(db, id),
+      db.selectDistinct({ type: questionTable.type }).from(questionTable).where(servable),
+      db.select({ total: count() }).from(questionTable).where(servable),
+    ]);
+
+    // Intersected with the known types rather than sent raw: that fixes
+    // the order (the DB's is arbitrary) and drops any legacy value in this
+    // varchar column, which GET /api/question/count would reject with a
+    // 400 if the page sent it back as a types filter.
+    const present = new Set(typeRows.map((row) => row.type));
+    return c.json({
+      ...lists,
+      questionTypes: QUESTION_TYPE_ENUM.filter((type) => present.has(type)),
+      questionCount: total,
+    } satisfies z.infer<typeof getSubjectPracticeResponseSchema>);
   })
   .post('/', createDoc, zValidator('json', subjectBodySchema), async (c) => {
     const { name, sortOrder } = c.req.valid('json');

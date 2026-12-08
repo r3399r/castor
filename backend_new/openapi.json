@@ -3413,6 +3413,134 @@
         ]
       }
     },
+    "/api/subject/{id}/practice": {
+      "get": {
+        "operationId": "getApiSubjectByIdPractice",
+        "summary": "One subject's filter panel for the practice page",
+        "description": "Reads here need no credentials: `adminAuth` gates POST/PUT/DELETE only. GET /:id's three lists plus the subject's servable 題型 and its unfiltered question count, so choosing a 科目 is one request rather than three. Both of those are scoped like GET /api/question/count: enabled, top-level, a 題組 once.",
+        "tags": [
+          "subject"
+        ],
+        "responses": {
+          "200": {
+            "description": "The three lists, the types and the count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "exams": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name"
+                        ]
+                      }
+                    },
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name"
+                        ]
+                      }
+                    },
+                    "conceptGroups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "concepts": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "integer"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "concepts"
+                        ]
+                      }
+                    },
+                    "questionTypes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "The question.type values this subject has servable questions for, scoped exactly as questionCount is. In the canonical type order, and never a value GET /api/question/count would reject as a types filter -- the column is a varchar older than that validation, so a legacy value is dropped here rather than offered as an option that 400s when clicked"
+                    },
+                    "questionCount": {
+                      "type": "integer",
+                      "description": "Servable top-level questions in this subject with no filter applied: enabled only, and a 題組 counts once. The same definition GET /api/question/count uses, so the page can show this until the user narrows something and only then ask that endpoint"
+                    }
+                  },
+                  "required": [
+                    "exams",
+                    "tags",
+                    "conceptGroups",
+                    "questionTypes",
+                    "questionCount"
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such subject"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
     "/api/subject/{id}/category": {
       "get": {
         "operationId": "getApiSubjectByIdCategory",
@@ -6231,43 +6359,6 @@
           },
           "400": {
             "description": "subjectId missing, or a malformed id or type list"
-          }
-        }
-      }
-    },
-    "/api/question/type": {
-      "get": {
-        "operationId": "getApiQuestionType",
-        "summary": "Which 題型 a subject has questions for",
-        "description": "Reads in this group need no credentials: `adminAuth` gates POST/PUT/DELETE only. Fills the practice page's 題型 filter, so it only offers types that subject can actually serve. Scoped the same way as /count: enabled, top-level, a 題組 as GROUP.",
-        "tags": [
-          "question"
-        ],
-        "responses": {
-          "200": {
-            "description": "The types, in canonical order",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "types": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "The question.type values this subject has servable questions for, by the same definition /count uses -- enabled, top-level, a 題組 as GROUP. In the canonical type order, and never a value /count would reject"
-                    }
-                  },
-                  "required": [
-                    "types"
-                  ]
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "subjectId missing or malformed"
           }
         }
       }

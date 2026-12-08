@@ -23,8 +23,8 @@ import type {
   GetCategoryKindsResponse,
   GetCategorySubjectsResponse,
   GetQuestionCountResponse,
-  GetQuestionTypesResponse,
   GetQuestionAdaptiveResponse,
+  GetSubjectPracticeResponse,
   Paginate,
   PostReplyRequest,
   PostReplyResponse,
@@ -45,13 +45,6 @@ type ExamCategoryTab = string
 type CategoryOption = { id: number; name: string; kind: string }
 type NamedOption = { id: number; name: string }
 type ConceptGroupOption = { id: number; name: string; concepts: NamedOption[] }
-type SubjectDetail = {
-  id: number
-  name: string
-  exams: NamedOption[]
-  tags: NamedOption[]
-  conceptGroups: ConceptGroupOption[]
-}
 type QuestionProgressState = {
   answered: boolean
   graded: boolean
@@ -110,9 +103,9 @@ function QuestionResultGlyph({ result }: { result: ScoreOutcome | null }) {
 }
 
 // The 題型 filter's display order -- not the options themselves, which
-// are this list narrowed to what GET /api/question/type says the chosen
-// subject actually has (see typeFilters below), so a subject with no
-// 填空題 is never offered 填空題.
+// are this list narrowed to the types GET /api/subject/{id}/practice
+// reports the chosen subject can actually serve (see typeFilters below),
+// so a subject with no 填空題 is never offered 填空題.
 //
 // Membership comes from QUESTION_TYPES so it cannot drift from what the
 // backend accepts -- only the order is this page's own, with 題組 last
@@ -426,6 +419,14 @@ export default function AdaptiveClient({
   const [conceptGroupList, setConceptGroupList] = useState<ConceptGroupOption[]>([])
   const [tagList, setTagList] = useState<NamedOption[]>([])
   const [availableTypes, setAvailableTypes] = useState<string[]>([])
+  // This subject's question count with nothing filtered, as its panel
+  // reported it -- held so clearing every filter needs no request. Tagged
+  // with the subject it belongs to, because it arrives one round trip
+  // after the click that asked for it.
+  const [unfilteredCount, setUnfilteredCount] = useState<{
+    subjectId: string
+    total: number
+  } | null>(null)
 
   const [numQuestionsTarget, setNumQuestionsTarget] = useState(5)
   const [questionCount, setQuestionCount] = useState(-1)
@@ -898,27 +899,30 @@ export default function AdaptiveClient({
       setSelectedConceptIds([])
       setSelectedTagIds([])
     }
-    apiFetch<SubjectDetail>(`subject/${selectedSubjectId}`)
-      .then((detail) => {
-        setExamList(detail.exams)
-        setConceptGroupList(detail.conceptGroups)
-        setTagList(detail.tags)
-      })
-      .catch(console.error)
-    // Its own request rather than a field on SubjectDetail: "has a
-    // servable question of this type" is enabled-gated practice data, not
-    // subject metadata the admin pages asking for the same subject want.
-    // It starts alongside the one above, so it costs no extra wait.
-    apiFetch<GetQuestionTypesResponse>('question/type', { subjectId: selectedSubjectId })
-      .then((res) => {
-        setAvailableTypes(res.types)
+    // Both -1 while the panel is in flight: 可用題數 reads -1 as "still
+    // loading", and the cached count below must not answer for the
+    // subject the user just left.
+    setQuestionCount(-1)
+    setUnfilteredCount(null)
+    // One request for the whole panel -- the exam/tag/concept lists, the
+    // 題型 this subject can serve, and its unfiltered question count. The
+    // last two are the only things on this screen that `subject/:id`
+    // cannot answer, and asking for them separately made picking a 科目
+    // three requests instead of one.
+    apiFetch<GetSubjectPracticeResponse>(`subject/${selectedSubjectId}/practice`)
+      .then((panel) => {
+        setExamList(panel.exams)
+        setConceptGroupList(panel.conceptGroups)
+        setTagList(panel.tags)
+        setAvailableTypes(panel.questionTypes)
+        setUnfilteredCount({ subjectId: selectedSubjectId, total: panel.questionCount })
         setSelectedTypes((prev) => {
-          // prev itself back when nothing is dropped, not the array
-          // .filter() just built: an equal-but-new array still counts as a
-          // change, and selectedTypes is a dependency of the 可用題數
-          // effect below, which would then fetch the same count twice on
-          // every subject change.
-          const kept = prev.filter((t) => res.types.includes(t))
+          // prev itself back when nothing is dropped, rather than the
+          // array .filter() just built: an equal-but-new array still
+          // counts as a change, and selectedTypes is a dependency of the
+          // 可用題數 effect below, which would then ask for a count the
+          // response above already gave us.
+          const kept = prev.filter((t) => panel.questionTypes.includes(t))
           return kept.length === prev.length ? prev : kept
         })
       })
@@ -934,16 +938,25 @@ export default function AdaptiveClient({
     [availableTypes],
   )
 
-  const prevSubjectIdForCountRef = useRef(selectedSubjectId)
-
   useEffect(() => {
-    const subjectJustChanged = prevSubjectIdForCountRef.current !== selectedSubjectId
-    prevSubjectIdForCountRef.current = selectedSubjectId
     if (!selectedSubjectId) return
-    // when the subject changes, the effect above resets the filter arrays right after this
-    // render, which will re-trigger this effect with the cleared filters — skip this pass to
-    // avoid firing the request twice (once with the previous subject's stale filters)
-    if (subjectJustChanged) return
+    // Nothing to ask until this subject's panel has landed. It is also
+    // what keeps a subject change down to the one request above: the
+    // effect that clears the exam/concept/tag arrays re-runs this one,
+    // and the panel is where the number for the cleared state comes from.
+    if (unfilteredCount?.subjectId !== selectedSubjectId) return
+    // No filter chosen, including right after 清空: the panel already
+    // reported this number, so asking the server again would be a second
+    // request for an answer we are holding.
+    if (
+      selectedExamIds.length === 0 &&
+      selectedConceptIds.length === 0 &&
+      selectedTagIds.length === 0 &&
+      selectedTypes.length === 0
+    ) {
+      setQuestionCount(unfilteredCount.total)
+      return
+    }
     setQuestionCount(-1)
     apiFetch<GetQuestionCountResponse>('question/count', {
       subjectId: selectedSubjectId,
@@ -954,7 +967,14 @@ export default function AdaptiveClient({
     })
       .then((res) => setQuestionCount(res.total))
       .catch(console.error)
-  }, [selectedSubjectId, selectedExamIds, selectedConceptIds, selectedTagIds, selectedTypes])
+  }, [
+    selectedSubjectId,
+    unfilteredCount,
+    selectedExamIds,
+    selectedConceptIds,
+    selectedTagIds,
+    selectedTypes,
+  ])
 
   const fetchAdaptive = async () => {
     if (!selectedSubjectId) return

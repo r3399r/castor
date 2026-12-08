@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { QUESTION_EXTRACT_INSTRUCTION } from 'src/lib/questionPrompt';
-import { CHILD_QUESTION_TYPE_ENUM, QUESTION_TYPE_ENUM } from 'src/routes/question';
+import { CHILD_QUESTION_TYPE_ENUM, QUESTION_TYPE_ENUM } from 'src/lib/questionType';
 
 /**
  * QUESTION.md and `QUESTION_EXTRACT_INSTRUCTION` are the same document

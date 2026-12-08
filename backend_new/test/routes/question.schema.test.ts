@@ -9,7 +9,6 @@ import {
   questionImageBodySchema,
   questionImageResponseJsonSchema,
   questionTagBodySchema,
-  questionTypesQuerySchema,
   questionUpdateBodySchema,
 } from 'src/routes/question';
 
@@ -310,24 +309,6 @@ describe('questionCountQuerySchema', () => {
   it('leaves types out when the query omits it', () => {
     const result = questionCountQuerySchema.safeParse({ subjectId: '1' });
     expect(result.success && result.data.types).toBeUndefined();
-  });
-});
-
-describe('questionTypesQuerySchema', () => {
-  it('coerces subjectId out of the query string', () => {
-    const result = questionTypesQuerySchema.safeParse({ subjectId: '7' });
-    expect(result.success && result.data.subjectId).toBe(7);
-  });
-
-  it('requires subjectId', () => {
-    expect(questionTypesQuerySchema.safeParse({}).success).toBe(false);
-  });
-
-  // No types filter of its own: this endpoint is what *produces* the
-  // filter's options, so taking one would be circular.
-  it('takes no other parameter', () => {
-    const result = questionTypesQuerySchema.safeParse({ subjectId: '7', types: 'SINGLE' });
-    expect(result.success && 'types' in result.data).toBe(false);
   });
 });
 

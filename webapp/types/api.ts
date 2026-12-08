@@ -146,8 +146,6 @@ export type PostPaymentCheckoutResponse = Ok<'postApiPaymentCheckout'>
 
 export type GetQuestionAdaptiveResponse = Ok<'getApiQuestionAdaptive'>
 export type GetQuestionCountResponse = Ok<'getApiQuestionCount'>
-/** The 題型 the subject has servable questions for -- the filter's options. */
-export type GetQuestionTypesResponse = Ok<'getApiQuestionType'>
 /** Nested: one array per submitted question, each holding it and its children. */
 export type PostQuestionResponse = Created<'postApiQuestion'>
 /** 200, not 201 -- the figure is stored but no row is written. */
@@ -181,6 +179,13 @@ export type GetSubjectResponse = Ok<'getApiSubjectById'>
  * `createdAt`. It is what /admin/concept's 科目 → 觀念群組 level picks from.
  */
 export type SubjectConceptGroup = GetSubjectResponse['conceptGroups'][number]
+/**
+ * Everything the practice page's filter panel needs for one subject: the
+ * exam/tag/concept lists `GET /api/subject/{id}` also carries, plus the
+ * 題型 that subject can serve and its unfiltered question count. One
+ * request where choosing a 科目 used to take three.
+ */
+export type GetSubjectPracticeResponse = Ok<'getApiSubjectByIdPractice'>
 export type GetSubjectCategoriesResponse = Ok<'getApiSubjectByIdCategory'>
 export type PutSubjectCategoriesResponse = Ok<'putApiSubjectByIdCategory'>
 

@@ -89,7 +89,6 @@ import {
   getQuestionByIdResponseSchema,
   getQuestionCountResponseSchema,
   getQuestionListResponseSchema,
-  getQuestionTypesResponseSchema,
   postQuestionResponseSchema,
   putQuestionEnabledResponseSchema,
   questionConceptResponseSchema,
@@ -100,8 +99,6 @@ import {
 const getQuestionList = (query = '') => app.request(`/api/question${query}`);
 
 const getQuestionCount = (query: string) => app.request(`/api/question/count${query}`);
-
-const getQuestionTypes = (query: string) => app.request(`/api/question/type${query}`);
 
 const getAdaptive = (query: string) => app.request(`/api/question/adaptive${query}`);
 
@@ -1223,163 +1220,6 @@ describe('question routes', () => {
       const { subjectId } = await seedFixture();
       vi.mocked(verifyIdToken).mockResolvedValue(null);
       const res = await getQuestionCount(`?subjectId=${subjectId}`);
-      expect(res.status).toBe(200);
-    });
-  });
-
-  describe('GET /type', () => {
-    it('lists the types the subject has questions for', async () => {
-      const { subjectId, examId, conceptId } = await seedFixture();
-      await createQuestion(subjectId, examId, { conceptIds: [conceptId] });
-      await createQuestion(subjectId, examId, {
-        type: 'TRUE_FALSE',
-        options: 'O|X',
-        answer: 'O',
-        conceptIds: [conceptId],
-      });
-
-      const res = await getQuestionTypes(`?subjectId=${subjectId}`);
-      expect(res.status).toBe(200);
-      const body = await res.json();
-      expect(getQuestionTypesResponseSchema.parse(body)).toEqual({
-        types: ['SINGLE', 'TRUE_FALSE'],
-      });
-    });
-
-    // The point of the endpoint: the filter offers 單選題 and 是非題 and
-    // nothing else, so a subject with no 填空題 never shows that option.
-    it('leaves out a type the subject has no question of', async () => {
-      const { subjectId, examId, conceptId } = await seedFixture();
-      await createQuestion(subjectId, examId, { conceptIds: [conceptId] });
-
-      const res = await getQuestionTypes(`?subjectId=${subjectId}`);
-      expect(await res.json()).toEqual({ types: ['SINGLE'] });
-    });
-
-    it('orders by the canonical type order, not by when the rows were written', async () => {
-      const { subjectId, examId, conceptId } = await seedFixture();
-      await createQuestion(subjectId, examId, {
-        type: 'TRUE_FALSE',
-        options: 'O|X',
-        answer: 'O',
-        conceptIds: [conceptId],
-      });
-      await createQuestion(subjectId, examId, {
-        type: 'MULTIPLE',
-        options: 'A|B',
-        answer: 'OX',
-        conceptIds: [conceptId],
-      });
-      await createQuestion(subjectId, examId, { conceptIds: [conceptId] });
-
-      const res = await getQuestionTypes(`?subjectId=${subjectId}`);
-      expect(await res.json()).toEqual({ types: ['SINGLE', 'MULTIPLE', 'TRUE_FALSE'] });
-    });
-
-    // Same gate as /count, so the filter cannot offer an option that then
-    // reports 0 questions available.
-    it('leaves out a type only a disabled question has', async () => {
-      const { subjectId, examId, conceptId } = await seedFixture();
-      await createQuestion(subjectId, examId, { conceptIds: [conceptId] });
-      await createQuestion(subjectId, examId, {
-        type: 'MULTIPLE',
-        options: 'A|B',
-        answer: 'OX',
-        enabled: false,
-        conceptIds: [conceptId],
-      });
-
-      const res = await getQuestionTypes(`?subjectId=${subjectId}`);
-      expect(await res.json()).toEqual({ types: ['SINGLE'] });
-    });
-
-    it("names a 題組 as GROUP rather than by its children's types", async () => {
-      const { subjectId, examId, conceptId } = await seedFixture();
-      const created = await postQuestions({
-        subjectId,
-        examId,
-        questions: [
-          {
-            type: 'GROUP',
-            difficulty: 5,
-            conceptIds: [conceptId],
-            childQuestions: [
-              { type: 'SINGLE', sortOrder: 0, content: 'c1', options: 'A|B', answer: 'A', difficulty: 3 },
-            ],
-          },
-        ],
-      });
-      const group = ((await created.json()) as QuestionDto[][])[0][0];
-      await putQuestionEnabled(group.id, { enabled: true });
-
-      const res = await getQuestionTypes(`?subjectId=${subjectId}`);
-      expect(await res.json()).toEqual({ types: ['GROUP'] });
-    });
-
-    // The column is a varchar that predates the six-type validation, so a
-    // row can hold something /count would reject -- offering it as a
-    // filter option would turn a click into a 400.
-    it('drops a type outside the six, which the filter could not send back', async () => {
-      const { subjectId, examId, conceptId } = await seedFixture();
-      await createQuestion(subjectId, examId, { conceptIds: [conceptId] });
-      const db = getDb();
-      await db.insert(questionTable).values({
-        uuid: 'legacy-type-row',
-        subjectId,
-        type: 'ESSAY',
-        difficulty: 5,
-        adjustedDifficulty: 5,
-        enabled: true,
-        createdAt: new Date(),
-      });
-
-      const res = await getQuestionTypes(`?subjectId=${subjectId}`);
-      expect(await res.json()).toEqual({ types: ['SINGLE'] });
-    });
-
-    it("ignores another subject's types", async () => {
-      const { subjectId, examId, conceptId } = await seedFixture();
-      await createQuestion(subjectId, examId, { conceptIds: [conceptId] });
-      const db = getDb();
-      const [{ insertId: otherSubjectId }] = await db
-        .insert(subjectTable)
-        .values({ name: 'other subject types', sortOrder: 9, createdAt: new Date() });
-      const [{ insertId: otherExamId }] = await db
-        .insert(examTable)
-        .values({ name: 'other exam types', createdAt: new Date() });
-      await db.insert(examSubjectTable).values({ examId: otherExamId, subjectId: otherSubjectId });
-      const [{ insertId: otherGroupId }] = await db
-        .insert(conceptGroupTable)
-        .values({ name: 'other group types', subjectId: otherSubjectId, createdAt: new Date() });
-      const [{ insertId: otherConceptId }] = await db
-        .insert(conceptTable)
-        .values({ name: 'other concept types', conceptGroupId: otherGroupId, createdAt: new Date() });
-      await createQuestion(otherSubjectId, otherExamId, {
-        type: 'MULTIPLE',
-        options: 'A|B',
-        answer: 'OX',
-        conceptIds: [otherConceptId],
-      });
-
-      const res = await getQuestionTypes(`?subjectId=${subjectId}`);
-      expect(await res.json()).toEqual({ types: ['SINGLE'] });
-    });
-
-    it('is empty for a subject with no questions', async () => {
-      const { subjectId } = await seedFixture();
-      const res = await getQuestionTypes(`?subjectId=${subjectId}`);
-      expect(await res.json()).toEqual({ types: [] });
-    });
-
-    it('requires subjectId', async () => {
-      const res = await getQuestionTypes('');
-      expect(res.status).toBe(400);
-    });
-
-    it('leaves GET ungated even with no valid identity', async () => {
-      const { subjectId } = await seedFixture();
-      vi.mocked(verifyIdToken).mockResolvedValue(null);
-      const res = await getQuestionTypes(`?subjectId=${subjectId}`);
       expect(res.status).toBe(200);
     });
   });
