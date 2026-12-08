@@ -23,6 +23,7 @@ import type {
   GetCategoryKindsResponse,
   GetCategorySubjectsResponse,
   GetQuestionCountResponse,
+  GetQuestionTypesResponse,
   GetQuestionAdaptiveResponse,
   Paginate,
   PostReplyRequest,
@@ -108,13 +109,15 @@ function QuestionResultGlyph({ result }: { result: ScoreOutcome | null }) {
   )
 }
 
-// The 題型 filter's options. Fixed rather than derived from the chosen
-// subject: nothing in the API reports which types a subject actually
-// holds, and the 可用題數 readout below already shows when a combination
-// has none. Membership comes from QUESTION_TYPES so it cannot drift from
-// what the backend accepts -- only the order is this page's own, with
-// 題組 last because it is a container rather than a question type the way
-// the other five are.
+// The 題型 filter's display order -- not the options themselves, which
+// are this list narrowed to what GET /api/question/type says the chosen
+// subject actually has (see typeFilters below), so a subject with no
+// 填空題 is never offered 填空題.
+//
+// Membership comes from QUESTION_TYPES so it cannot drift from what the
+// backend accepts -- only the order is this page's own, with 題組 last
+// because it is a container rather than a question type the way the
+// other five are.
 //
 // 題組 is offered at all because the filter matches the type of the row
 // the practice page is served -- a 題組 arrives whole, as one GROUP row,
@@ -408,7 +411,9 @@ export default function AdaptiveClient({
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([])
   // Not reset when the category or subject changes, unlike the three
   // above: 題型 is not scoped to a subject, so a 單選題-only session stays
-  // 單選題-only when the user moves to another 科目.
+  // 單選題-only when the user moves to another 科目. The one exception is
+  // a type the new subject has none of, which the effect below drops --
+  // it would otherwise hold the count at 0 with no pill left to clear it.
   const [selectedTypes, setSelectedTypes] = useState<string[]>([])
 
   const [selectedFilterOptionByDim, setSelectedFilterOptionByDim] = useState<Record<number, number>>({})
@@ -420,6 +425,7 @@ export default function AdaptiveClient({
   const [examList, setExamList] = useState<NamedOption[]>([])
   const [conceptGroupList, setConceptGroupList] = useState<ConceptGroupOption[]>([])
   const [tagList, setTagList] = useState<NamedOption[]>([])
+  const [availableTypes, setAvailableTypes] = useState<string[]>([])
 
   const [numQuestionsTarget, setNumQuestionsTarget] = useState(5)
   const [questionCount, setQuestionCount] = useState(-1)
@@ -899,7 +905,26 @@ export default function AdaptiveClient({
         setTagList(detail.tags)
       })
       .catch(console.error)
+    // Its own request rather than a field on SubjectDetail: "has a
+    // servable question of this type" is enabled-gated practice data, not
+    // subject metadata the admin pages asking for the same subject want.
+    // It starts alongside the one above, so it costs no extra wait.
+    apiFetch<GetQuestionTypesResponse>('question/type', { subjectId: selectedSubjectId })
+      .then((res) => {
+        setAvailableTypes(res.types)
+        setSelectedTypes((prev) => prev.filter((t) => res.types.includes(t)))
+      })
+      .catch(console.error)
   }, [selectedSubjectId])
+
+  // This page's order, narrowed to what the subject has. Empty until that
+  // request lands, and a single entry is left unrendered below: filtering
+  // by the only 題型 a subject has selects exactly the same questions as
+  // not filtering at all.
+  const typeFilters = useMemo(
+    () => QUESTION_TYPE_FILTERS.filter((t) => availableTypes.includes(t)),
+    [availableTypes],
+  )
 
   const prevSubjectIdForCountRef = useRef(selectedSubjectId)
 
@@ -1169,7 +1194,11 @@ export default function AdaptiveClient({
           </section>
         )}
 
-        {selectedSubjectId && (
+        {selectedSubjectId &&
+          (typeFilters.length > 1 ||
+            examList.length > 0 ||
+            conceptGroupList.length > 0 ||
+            tagList.length > 0) && (
           <section className={styles.section}>
             <div className="flex items-center gap-3">
               <div className={styles.sectionHeading}>
@@ -1191,28 +1220,30 @@ export default function AdaptiveClient({
             <div className={`${styles.card} ${styles.filterCard} ${filtersLocked ? styles.locked : ''}`}>
 
               {/* 選擇題型 */}
-              <div className={styles.filterGroup}>
-                <span className={styles.filterLabel}>選擇題型 <span className={styles.filterHint}>（可複選）</span></span>
-                <div className={styles.optionWrap}>
-                  {QUESTION_TYPE_FILTERS.map((t) => {
-                    const checked = selectedTypes.includes(t)
-                    return (
-                      <button
-                        key={t}
-                        onClick={() =>
-                          setSelectedTypes((prev) =>
-                            checked ? prev.filter((x) => x !== t) : [...prev, t],
-                          )
-                        }
-                        aria-pressed={checked}
-                        className={`${styles.pillOption} ${styles.typeTone} ${checked ? styles.selected : ''}`}
-                      >
-                        {typeLabel[t] ?? t}
-                      </button>
-                    )
-                  })}
+              {typeFilters.length > 1 && (
+                <div className={styles.filterGroup}>
+                  <span className={styles.filterLabel}>選擇題型 <span className={styles.filterHint}>（可複選）</span></span>
+                  <div className={styles.optionWrap}>
+                    {typeFilters.map((t) => {
+                      const checked = selectedTypes.includes(t)
+                      return (
+                        <button
+                          key={t}
+                          onClick={() =>
+                            setSelectedTypes((prev) =>
+                              checked ? prev.filter((x) => x !== t) : [...prev, t],
+                            )
+                          }
+                          aria-pressed={checked}
+                          className={`${styles.pillOption} ${styles.typeTone} ${checked ? styles.selected : ''}`}
+                        >
+                          {typeLabel[t] ?? t}
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* 分隔線 */}
               {examList.length > 0 && (

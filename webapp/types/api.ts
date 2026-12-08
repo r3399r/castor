@@ -146,6 +146,8 @@ export type PostPaymentCheckoutResponse = Ok<'postApiPaymentCheckout'>
 
 export type GetQuestionAdaptiveResponse = Ok<'getApiQuestionAdaptive'>
 export type GetQuestionCountResponse = Ok<'getApiQuestionCount'>
+/** The 題型 the subject has servable questions for -- the filter's options. */
+export type GetQuestionTypesResponse = Ok<'getApiQuestionType'>
 /** Nested: one array per submitted question, each holding it and its children. */
 export type PostQuestionResponse = Created<'postApiQuestion'>
 /** 200, not 201 -- the figure is stored but no row is written. */
