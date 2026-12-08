@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   questionAdaptiveQuerySchema,
   questionBodySchema,
+  questionCountQuerySchema,
   questionConceptBodySchema,
   questionEnabledBodySchema,
   questionImageAiSchema,
@@ -272,6 +273,42 @@ describe('questionAdaptiveQuerySchema', () => {
       tagIds: '5,6',
     });
     expect(result.success).toBe(true);
+  });
+
+  it('accepts a comma-joined types filter, GROUP included', () => {
+    const result = questionAdaptiveQuerySchema.safeParse({ subjectId: '1', types: 'SINGLE,GROUP' });
+    expect(result.success && result.data.types).toBe('SINGLE,GROUP');
+  });
+
+  it('tolerates spaces and a trailing comma in the types filter', () => {
+    const result = questionAdaptiveQuerySchema.safeParse({ subjectId: '1', types: 'SINGLE, MULTIPLE,' });
+    expect(result.success).toBe(true);
+  });
+
+  // Unlike the id filters, an unknown value here cannot be told apart
+  // from a typo at query time -- it would just match nothing.
+  it('rejects a type outside the six question types', () => {
+    expect(questionAdaptiveQuerySchema.safeParse({ subjectId: '1', types: 'SINGLE,ESSAY' }).success).toBe(
+      false
+    );
+  });
+
+  it('rejects a lowercase type', () => {
+    expect(questionAdaptiveQuerySchema.safeParse({ subjectId: '1', types: 'single' }).success).toBe(false);
+  });
+});
+
+describe('questionCountQuerySchema', () => {
+  it('takes the same types filter as /adaptive', () => {
+    expect(questionCountQuerySchema.safeParse({ subjectId: '1', types: 'TRUE_FALSE' }).success).toBe(true);
+    expect(questionCountQuerySchema.safeParse({ subjectId: '1', types: 'TRUE_FALSE,NOPE' }).success).toBe(
+      false
+    );
+  });
+
+  it('leaves types out when the query omits it', () => {
+    const result = questionCountQuerySchema.safeParse({ subjectId: '1' });
+    expect(result.success && result.data.types).toBeUndefined();
   });
 });
 

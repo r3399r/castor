@@ -16,17 +16,9 @@ import Pagination from '@/components/Pagination'
 import { ButtonLink, EmptyState, ErrorState, LoadingState } from '@/components/ui'
 import type { GetReplyResponse, ReplyGroup } from '@/types/api'
 import type { QueryFilters } from './useSharedFilters'
+import { typeLabel } from '@/lib/questionType'
 import { statusTone, valueTone } from './scoreTone'
 import styles from './reply.module.css'
-
-const typeLabel: Record<string, string> = {
-  SINGLE: '單選題',
-  MULTIPLE: '多選題',
-  TRUE_FALSE: '是非題',
-  FILL: '選填題',
-  CLOZE: '填空題',
-  GROUP: '題組',
-}
 
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return '—'

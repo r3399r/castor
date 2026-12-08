@@ -15,6 +15,7 @@ import DifficultyStars from '@/components/DifficultyStars'
 import DiscussionLink from '@/components/DiscussionLink'
 import MathJaxArea from '@/components/MathJaxArea'
 import { Button, Modal } from '@/components/ui'
+import { QUESTION_TYPES, typeLabel } from '@/lib/questionType'
 import type {
   CategoryFilterDimension,
   CategoryKind,
@@ -63,6 +64,7 @@ type AdaptivePracticeDraft = {
   selectedExamIds: string[]
   selectedConceptIds: string[]
   selectedTagIds: string[]
+  selectedTypes: string[]
   selectedFilterOptionByDim: Record<number, number>
   numQuestionsTarget: number
   questions: Question[]
@@ -106,14 +108,18 @@ function QuestionResultGlyph({ result }: { result: ScoreOutcome | null }) {
   )
 }
 
-const typeLabel: Record<string, string> = {
-  SINGLE: '單選題',
-  MULTIPLE: '多選題',
-  TRUE_FALSE: '是非題',
-  FILL: '選填題',
-  CLOZE: '填空題',
-  GROUP: '題組',
-}
+// The 題型 filter's options. Fixed rather than derived from the chosen
+// subject: nothing in the API reports which types a subject actually
+// holds, and the 可用題數 readout below already shows when a combination
+// has none. Membership comes from QUESTION_TYPES so it cannot drift from
+// what the backend accepts -- only the order is this page's own, with
+// 題組 last because it is a container rather than a question type the way
+// the other five are.
+//
+// 題組 is offered at all because the filter matches the type of the row
+// the practice page is served -- a 題組 arrives whole, as one GROUP row,
+// so picking 單選題 does not pull in a 題組 whose children are all 單選.
+const QUESTION_TYPE_FILTERS = [...QUESTION_TYPES.filter((t) => t !== 'GROUP'), 'GROUP']
 
 
 
@@ -400,6 +406,10 @@ export default function AdaptiveClient({
   const [selectedExamIds, setSelectedExamIds] = useState<string[]>([])
   const [selectedConceptIds, setSelectedConceptIds] = useState<string[]>([])
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([])
+  // Not reset when the category or subject changes, unlike the three
+  // above: 題型 is not scoped to a subject, so a 單選題-only session stays
+  // 單選題-only when the user moves to another 科目.
+  const [selectedTypes, setSelectedTypes] = useState<string[]>([])
 
   const [selectedFilterOptionByDim, setSelectedFilterOptionByDim] = useState<Record<number, number>>({})
 
@@ -537,6 +547,7 @@ export default function AdaptiveClient({
           setSelectedExamIds(Array.isArray(draft.selectedExamIds) ? draft.selectedExamIds : [])
           setSelectedConceptIds(Array.isArray(draft.selectedConceptIds) ? draft.selectedConceptIds : [])
           setSelectedTagIds(Array.isArray(draft.selectedTagIds) ? draft.selectedTagIds : [])
+          setSelectedTypes(Array.isArray(draft.selectedTypes) ? draft.selectedTypes : [])
           setSelectedFilterOptionByDim(draft.selectedFilterOptionByDim && typeof draft.selectedFilterOptionByDim === 'object'
             ? draft.selectedFilterOptionByDim
             : {})
@@ -577,6 +588,7 @@ export default function AdaptiveClient({
       selectedExamIds,
       selectedConceptIds,
       selectedTagIds,
+      selectedTypes,
       selectedFilterOptionByDim,
       numQuestionsTarget,
       questions: adaptiveQuestion,
@@ -606,6 +618,7 @@ export default function AdaptiveClient({
     selectedFilterOptionByDim,
     selectedSubjectId,
     selectedTagIds,
+    selectedTypes,
   ])
 
   useEffect(() => {
@@ -904,10 +917,11 @@ export default function AdaptiveClient({
       examIds: selectedExamIds.length ? selectedExamIds.join(',') : undefined,
       conceptIds: selectedConceptIds.length ? selectedConceptIds.join(',') : undefined,
       tagIds: selectedTagIds.length ? selectedTagIds.join(',') : undefined,
+      types: selectedTypes.length ? selectedTypes.join(',') : undefined,
     })
       .then((res) => setQuestionCount(res.total))
       .catch(console.error)
-  }, [selectedSubjectId, selectedExamIds, selectedConceptIds, selectedTagIds])
+  }, [selectedSubjectId, selectedExamIds, selectedConceptIds, selectedTagIds, selectedTypes])
 
   const fetchAdaptive = async () => {
     if (!selectedSubjectId) return
@@ -925,6 +939,7 @@ export default function AdaptiveClient({
         examIds: selectedExamIds.length ? selectedExamIds.join(',') : undefined,
         conceptIds: selectedConceptIds.length ? selectedConceptIds.join(',') : undefined,
         tagIds: selectedTagIds.length ? selectedTagIds.join(',') : undefined,
+        types: selectedTypes.length ? selectedTypes.join(',') : undefined,
         count: String(numQuestionsTarget),
       })
       setAdaptiveQuestion(results)
@@ -1002,6 +1017,7 @@ export default function AdaptiveClient({
     setSelectedExamIds([])
     setSelectedConceptIds([])
     setSelectedTagIds([])
+    setSelectedTypes([])
   }
 
   const filtersLocked = adaptiveQuestion.length > 0
@@ -1153,16 +1169,16 @@ export default function AdaptiveClient({
           </section>
         )}
 
-        {selectedSubjectId && (examList.length > 0 || conceptGroupList.length > 0 || tagList.length > 0) && (
+        {selectedSubjectId && (
           <section className={styles.section}>
             <div className="flex items-center gap-3">
               <div className={styles.sectionHeading}>
                 <FunnelPlus size={20} strokeWidth={2.5} className={styles.sectionIcon} />
                 <h2>進階篩選</h2>
               </div>
-              {(selectedExamIds.length > 0 || selectedConceptIds.length > 0 || selectedTagIds.length > 0) && !filtersLocked && (
+              {(selectedExamIds.length > 0 || selectedConceptIds.length > 0 || selectedTagIds.length > 0 || selectedTypes.length > 0) && !filtersLocked && (
                 <button
-                  onClick={() => { setSelectedExamIds([]); setSelectedConceptIds([]); setSelectedTagIds([]) }}
+                  onClick={() => { setSelectedExamIds([]); setSelectedConceptIds([]); setSelectedTagIds([]); setSelectedTypes([]) }}
                   className={`${styles.clearButton} flex items-center gap-1 rounded-lg px-2.5 py-1 text-sm transition`}
                 >
                   <svg className="icon-sm" width="16" height="16" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -1173,6 +1189,35 @@ export default function AdaptiveClient({
               )}
             </div>
             <div className={`${styles.card} ${styles.filterCard} ${filtersLocked ? styles.locked : ''}`}>
+
+              {/* 選擇題型 */}
+              <div className={styles.filterGroup}>
+                <span className={styles.filterLabel}>選擇題型 <span className={styles.filterHint}>（可複選）</span></span>
+                <div className={styles.optionWrap}>
+                  {QUESTION_TYPE_FILTERS.map((t) => {
+                    const checked = selectedTypes.includes(t)
+                    return (
+                      <button
+                        key={t}
+                        onClick={() =>
+                          setSelectedTypes((prev) =>
+                            checked ? prev.filter((x) => x !== t) : [...prev, t],
+                          )
+                        }
+                        aria-pressed={checked}
+                        className={`${styles.pillOption} ${styles.typeTone} ${checked ? styles.selected : ''}`}
+                      >
+                        {typeLabel[t] ?? t}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* 分隔線 */}
+              {examList.length > 0 && (
+                <span aria-hidden="true" />
+              )}
 
               {/* 選擇試卷 */}
               {examList.length > 0 && (

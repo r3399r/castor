@@ -6230,7 +6230,7 @@
             }
           },
           "400": {
-            "description": "subjectId missing, or a malformed id list"
+            "description": "subjectId missing, or a malformed id or type list"
           }
         }
       }
@@ -6259,7 +6259,7 @@
             }
           },
           "400": {
-            "description": "subjectId missing, a malformed id list, or a count beyond 50"
+            "description": "subjectId missing, a malformed id or type list, or a count beyond 50"
           },
           "401": {
             "description": "No valid identity"
