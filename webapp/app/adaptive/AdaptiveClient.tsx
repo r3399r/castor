@@ -912,7 +912,15 @@ export default function AdaptiveClient({
     apiFetch<GetQuestionTypesResponse>('question/type', { subjectId: selectedSubjectId })
       .then((res) => {
         setAvailableTypes(res.types)
-        setSelectedTypes((prev) => prev.filter((t) => res.types.includes(t)))
+        setSelectedTypes((prev) => {
+          // prev itself back when nothing is dropped, not the array
+          // .filter() just built: an equal-but-new array still counts as a
+          // change, and selectedTypes is a dependency of the 可用題數
+          // effect below, which would then fetch the same count twice on
+          // every subject change.
+          const kept = prev.filter((t) => res.types.includes(t))
+          return kept.length === prev.length ? prev : kept
+        })
       })
       .catch(console.error)
   }, [selectedSubjectId])
