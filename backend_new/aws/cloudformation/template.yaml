@@ -258,7 +258,7 @@ Resources:
   ##### its own EventBridge schedule rather than every-request like  #####
   ##### the API function -- disarms itself (State: DISABLED here,    #####
   ##### then events:DisableRule when it runs dry) so it isn't        #####
-  ##### polling every 10 minutes with nothing to do; POST /question  #####
+  ##### polling every 2 minutes with nothing to do; POST /question   #####
   ##### re-arms it via events:EnableRule after creating a question.   #####
   #####################################################################
   FacebookExecutionRole:
@@ -346,7 +346,7 @@ Resources:
     DependsOn: [FacebookFunction]
     Properties:
       Name: !Sub ${Project}-${TargetEnvr}-facebook
-      ScheduleExpression: cron(*/3 * * * ? *)
+      ScheduleExpression: cron(*/2 * * * ? *)
       State: DISABLED
       Targets:
         - Arn: !GetAtt FacebookFunction.Arn
