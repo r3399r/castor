@@ -34,13 +34,13 @@
 
 ```
 ①  決定候選觀念            conceptWeights
-②  解析篩選條件為 id 集合    examQuestionIds / tagQuestionIds / typeQuestionIds
+②  解析篩選條件            examQuestionIds / tagQuestionIds（id 集合）、typeCondition（WHERE 條件）
 ③  撈未作答的 pending       pendingQuestionIds
 ④  pending 先占名額         matchedPendingIds        ← 優先序 1
 ⑤  名額還有空 → 進入取樣
     ⑤a 近 7 天答過的題       recentQuestionIds（降權，不是排除）
     ⑤b 每個觀念的 mastery    masteryByConcept
-    ⑤c 每個觀念的題目 id     questionIdsByConcept → allowedIdsByConcept（套篩選）
+    ⑤c 每個觀念的池大小      poolSizeByConcept（無篩選＝計數器；有篩選＝一支 GROUP BY）
     ⑤d 算窗寬                baseCandidateTake → weightedTake
     ⑤e 每觀念兩支查詢        lessRows（≤ mastery，難度降序）
                             greaterRows（> mastery，難度升序）
@@ -54,28 +54,34 @@
 
 | 情況 | 行為 |
 | --- | --- |
-| 有帶 `conceptIds` | 只用這些觀念，**即使該觀念現在 0 題也照收**（呼叫者明確要求了） |
+| 有帶 `conceptIds` | 只用這些觀念，**即使該觀念現在 0 題也照收**（呼叫者明確要求了）。但 ⑤c 還是會把它跳掉，所以「照收」只影響 ④ 的 pending 比對 |
 | 沒帶 | 該科目**全部**觀念，但跳過 `number_of_questions = 0` 的（否則會稀釋其他觀念的 `weightedTake`） |
 
-**`conceptWeights` 的值（題數）幾乎沒在用。** 它只餵兩個地方：`totalQuestions`（加總後只當
-`> 0` 的守衛）和上面那個跳過空觀念的判斷。進到 `baseCandidateTake` 的是
-**`conceptWeights.size`（觀念個數）**，不是題數。
+**它的值（題數）就是跨觀念的權重**（⑤d），但只在**沒有篩選**時直接被讀——
+那時每個觀念的池大小就是它的 `number_of_questions`，不用再查。
+有篩選時權重改用 ⑤c 那支聚合算出來的精確值，因為篩選會讓各觀念的占比完全不同
+（那個分岔正是當初的 bug，見 ⑤d）。
 
-這不代表題數不影響抽題——**題數就是跨觀念的權重**（⑤d），只是那個權重讀的是 ⑤c 算出來的
-**篩選後**池大小 `allowedIds.length`，不是這張表的值。沒有篩選時兩者相等
-（`allowedIds.length == number_of_questions`，前提是那個計數器準），有篩選時才會分岔，
-而那個分岔正是當初的 bug（見 ⑤d）。所以這個名字留著的是「權重來自題數」這個正確的直覺，
-指向的卻不再是實際被讀的欄位。
+`conceptWeights.size`（觀念**個數**，不是題數）另外餵 `baseCandidateTake`；
+值的加總 `totalQuestions` 只當 `> 0` 的守衛。
+
+> 2026-12-10 之前，權重讀的是 `allowedIds.length`——直接數 `question_concept` 的列，
+> 所以把題組的子題和停用的題也算進占比。現在兩條路都不含子題，`enabled` 則只有有篩選的那條
+> 算得進去。這是這次改動唯一動到**抽題結果**的地方，見「成長曲線」。
 
 ### ② 篩選條件
 
-三個篩選都先解析成 question id 集合（而不是直接 JOIN），因為同一題可能同時命中多個試卷／標籤，
-解析成 Set 才不會重複計算；而且 ④ 的 pending 比對和 ⑤d 的池大小都需要先知道這些 id。
+- `examIds` → `question_exam`，解析成 **id 集合**
+- `tagIds` → `question_tag`，解析成 **id 集合**
+- `types` → `question` 自己的欄位，直接當成一個 **WHERE 條件**（`typeCondition`）
 
-- `examIds` → `question_exam`
-- `tagIds` → `question_tag`
-- `types` → `question` 自己的欄位，但這裡**仍然要物化成 id 集合**（`/question/count` 可以直接塞進 WHERE，
-  `/adaptive` 不行，理由同上）
+試卷和標籤解析成 Set 而不是直接 JOIN，是因為同一題可能同時命中多個試卷／標籤，
+Set 才不會重複計算；而且 ④ 的 pending 比對需要這些 id。它們的大小跟著**使用者選了多少東西**走
+（一份試卷幾十題），不是跟著題庫走。
+
+題型不需要 id 集合：它是被服務那一列自己的欄位，所以和 `/question/count` 一樣直接塞進 WHERE。
+2026-12-10 之前它也被物化成 id 集合（該科目全部符合題型的頂層題），理由是 pending 比對和池大小
+都只認 id——現在 pending 讀自己那列的 `type`、池大小在 SQL 裡算，兩個理由都不成立了。
 
 ### ③④ pending：最高優先序
 
@@ -138,7 +144,11 @@ weightedTake      = max(1, ceil(baseCandidateTake × (該觀念篩選後的題�
 
 ### ⑤e 兩支查詢：夾著 mastery
 
-每個觀念跑兩支，共同條件是 `parent_id IS NULL AND enabled = 1 AND subject_id = ? AND id IN (該觀念篩選後的 id)`：
+每個觀念跑兩支，都 `JOIN question_concept ON question_id = question.id AND concept_id = ?`
+（PK 精確查找），共同條件 `servableConditions` 是
+`parent_id IS NULL AND enabled = 1 AND subject_id = ?` 再加上篩選（題型進 WHERE、
+試卷／標籤各一個 `id IN`）。同一組條件也餵 ⑤c 的池大小聚合，所以占比和 `LIMIT`
+不可能算在不同的集合上：
 
 | | 條件 | 排序 | 取 | 意義 |
 | --- | --- | --- | --- | --- |
@@ -150,8 +160,9 @@ weightedTake      = max(1, ceil(baseCandidateTake × (該觀念篩選後的題�
   升序——**最簡單的題就是新人的第一批**。
 - `enabled = 1` 這個審核閘刻意放在候選查詢裡而不是最後的挑選，這樣一題被停用的題不會擠掉
   一題它本來在難度上贏不過的、已啟用的題。
-- 這兩支**沒辦法合批**：`LIMIT` 和 `id IN` 都是逐觀念不同的，而 MySQL 沒有 per-partition LIMIT。
-  所以這裡是 `2 × 觀念數` 支查詢。
+- 這兩支**沒辦法合批**：JOIN 的觀念、比較的 `mastery`、`LIMIT` 都是逐觀念不同的，
+  而 MySQL 沒有 per-partition LIMIT。所以這裡是 `2 × 觀念數` 支查詢，
+  現在它是這支 handler 的固定成本主項（見「成長曲線」）。
 
 ### ⑥ 隨機：池內均勻，沒有加權
 
@@ -207,30 +218,63 @@ exposure = attemp_count >= 20 ? 10 : 10 × log10(n+1) / log10(21)
 | 7 | **跨觀念分配按題數，不按弱點** | 題多的觀念被抽得多，這是刻意的（⑤d 的隱形權重），出題者用題數控制。但它的另一面是：使用者弱的觀念不會被多練，`mastery` 只影響難度、不影響配額 |
 | 8 | **兩端是單邊的** | mastery 0 → 候選全部比他難；mastery 飽和在 10 → 全部比他簡單。POINTS.md 的「gap≈0」只在中段成立 |
 
-### 成長曲線：哪些查詢沒有上限
+### 成長曲線：2026-12-10 改過一次
 
-`weightedTake` 的 `LIMIT` 守住的是最便宜的那一段。以 Q = 科目頂層題數、C = 觀念數、
-L = `question_concept` 列數（通常 1.5~2 倍的 Q）計：
+**改之前**，`weightedTake` 的 `LIMIT` 守住的是最便宜的那一段。有兩支查詢的成本跟著整個題庫走，
+跟這次請求要幾題無關：
 
-| 查詢 | 列數 | 隨 Q 成長 |
-| --- | --- | --- |
-| `conceptLinkRows`（整個科目的 link） | **L** | 線性，**無上限** |
-| `typeQuestionIds`（用 `types` 篩選時） | 該科目全部頂層題 | 線性，**無上限** |
-| 2C 支帶 `LIMIT` 的候選查詢 | `2C × weightedTake` | 不成長 |
-| exam／tag 的 id 集合 | 篩選集合大小 | 篩選集合通常很小 |
+- `conceptLinkRows`：整個科目的 `question_concept` 全部撈進 Lambda 記憶體，**每次請求都跑**，
+  只為了組出每個候選查詢的 `id IN (...)` 和算池大小。
+- `typeQuestionIds`：用 `types` 篩選時，撈該科目全部頂層題的 id。而題型篩選很粗，通常命中大半個題庫。
 
-所以題庫長大時，這支 handler 會**先死在 `conceptLinkRows`**，不是死在候選查詢。
-這兩支沒有上限的查詢之所以存在，是因為候選查詢用 `id IN (...)` 表達「屬於這個觀念」；
-改成 JOIN `question_concept`（PK 是 `(question_id, concept_id)`，是精確查找）就能同時拿掉
-那支大撈和那些 IN list，讓整支請求變成 `O(C)` 支查詢 × `O(weightedTake)` 列。
-無篩選時池大小可以直接用 `concept.number_of_questions`（`conceptWeights` 已經是這個值）；
-有篩選時 link 只要撈篩選集合內的題，而那本來就小。
+**改之後**：
 
-要注意的是：那之後 `ORDER BY adjusted_difficulty DESC, RAND()` 就不能用了——排序鍵不再是
-`idx_subject_difficulty` 的前綴，MySQL 會對該觀念整個池 filesort，剛救回來的上限立刻破掉。
-**「加隨機 tiebreak」和「維持查詢上限」是互斥的**，除非把隨機性放進索引
-（例如加一欄建題時隨機的 `sort_seed`，索引 `(subject_id, adjusted_difficulty, sort_seed)`，
-用 seek 述詞從隨機起點切進去）。
+| 需求 | 現在怎麼做 |
+| --- | --- |
+| 「這題屬於這個觀念」 | 候選查詢 `JOIN question_concept`（PK 是 `(question_id, concept_id)`，逐列精確查找），不再有 id 清單 |
+| 無篩選時的池大小 | `concept.number_of_questions`，`conceptWeights` 已經有了，**零查詢** |
+| 有篩選時的池大小 | 一支 `GROUP BY` 聚合，最多一列一個觀念；篩選的 id 集合讓它便宜 |
+| 題型篩選 | 直接進候選查詢的 `WHERE`（type 是欄位），pending 比對讀 pending 自己那列的 `type` |
+
+量過的結果（本機 Docker MySQL、20 個觀念、mastery 5.5、take 5、難度與觀念不相關的合成題庫，
+各 20 次取中位數）：
+
+| 科目題數 | 舊 | 新 | 搬回 Lambda 的列數 |
+| --- | --- | --- | --- |
+| 6,000 | 77.1 ms | **36.6 ms** | 6,200 → 200 |
+| 24,000 | 227.0 ms | **73.7 ms** | 24,200 → 200 |
+
+斜率從每千題 8.3 ms 降到 2.1 ms（約 1/4），固定成本約 24 ms——那是 40 支查詢的往返，
+也就是 `2 × 觀念數` 的 N+1，現在它才是主要項。
+
+**沒有變成完全不隨題庫成長**，原因值得記著：候選查詢的執行計畫由優化器選，而它選的是
+**從 `question_concept` 驅動**（`concept_id` 覆蓋索引掃出該觀念的全部題，再逐列回 PK 查 `question`），
+不是沿 `idx_subject_difficulty` 走到湊滿 `LIMIT` 就停。所以每支候選查詢的成本是
+`O(該觀念的題數)`，不是 `O(take)`。
+
+用 `/*+ JOIN_ORDER(q, qc) */` 可以逼它走難度索引，但那條路有自己的最壞情況：量過一次
+（難度與觀念高度相關的合成資料）要掃 12,010 列、29 ms 才湊滿 5 題——因為該觀念的題全擠在
+難度刻度的一端，反向走難度索引要先經過所有不屬於這個觀念的題。兩個計畫的最壞情況是互補的，
+所以**現在刻意不下 hint**，讓優化器自己選；`question_concept` 驅動的那個至少被該觀念自己的
+題數綁住，不會被整個科目綁住。真的需要固定上限時，下 hint 要寫原始 SQL（Drizzle 的 builder
+送不出優化器提示），而且要連最壞情況一起量。
+
+**順便改掉的計數語意**，這是一個會動到積分發放率的改動，不是純重構：
+舊的 `allowedIds.length` 直接數 `question_concept` 的列，所以把**題組的子題**、
+**停用的題**、理論上還有**別科目的題**都算進某個觀念的占比裡。
+`createOneQuestion` 維護 `number_of_questions` 時的註解正好說了不該這樣
+（「counting the children would inflate that concept's share of the candidate pool by the
+size of the group」），所以舊碼在做它自己註解要防的事。現在無篩選走那個計數器、
+有篩選走精確聚合，兩者都不含子題。**題組多或待審題多的觀念，占比會比以前小**，
+`weightedTake` 跟著變，難度窗跟著變，每題分數跟著變——幅度取決於題庫裡題組的比例。
+
+計數器唯一不知道的是 `enabled`：某個觀念的題大多還沒啟用時，它的占比會偏高，
+多出來的 `LIMIT` 是空轉（候選查詢本身還是會拒絕停用的題），代價只是鄰居的名額被稀釋。
+題目建立時就是啟用的，所以這是例外而非常態；有篩選的請求拿到的是精確值。
+
+剩下兩個仍然會隨請求範圍成長的 id 集合是 `examQuestionIds` 和 `tagQuestionIds`——
+它們的大小跟著**使用者選了多少東西**走（一份試卷幾十題），不是跟著題庫走，
+這是個可以接受的界線。要連它們一起拿掉就得改成 `EXISTS`，而 pending 比對也要跟著改讀自己的連結。
 
 ---
 
@@ -274,8 +318,14 @@ GROUP BY subject_id;
 
    第三支查詢對題組無意義（缺陷 4）。
 
-4. **沒有測試會擋你。** 選題結果目前零覆蓋。要加測試，`weightedTake` 的算法和
-   「候選池怎麼組出來」是最值得先包起來的兩塊——它們是純函式，只要把查詢結果餵進去。
+4. **有測試會擋你，但擋不住全部。** `regression/routes/question.test.ts` 的 `GET /adaptive`
+   有 15 個案例，涵蓋 pending 的穩定性與越界、試卷／題型篩選、小試卷不被
+   `weightedTake` 餓死（就是那個 3 題試卷的 bug）、新鮮優先於七天內答過、停用的題不出、
+   以及湊不滿時不報錯。**沒有涵蓋的是**：平手組挑中誰、候選池相對於 `mastery` 的組成、
+   `weightedTake` 的算術本身。所以改排序或改窗寬，整套測試會全綠。
+
+   要補，`weightedTake` 的算法和「候選池怎麼組出來」是最值得先包成純函式的兩塊——
+   把查詢結果餵進去就能單獨測。
 
 ---
 
@@ -286,6 +336,7 @@ GROUP BY subject_id;
 | 平手組隨機化 | 未做。效果取決於難度分布，愈集中愈有效；不影響積分發放率 |
 | 冷題保底名額 | 未做。建議是每次請求保留 1 個名額給 `attemp_count = 0` 的題，而不是全面優先——全面優先會把「校準未驗證難度」的成本集中在一個使用者身上。**做之前要先修缺陷 4** |
 | 題組 `attemp_count` 聚合 | 未做。這是現況就存在的資料缺口，與上面兩項獨立，可以單獨先修 |
-| `conceptLinkRows` 改 JOIN | 未做。不動任何選題規則、不碰積分發放率，純粹把成長曲線壓平 |
+| ~~`conceptLinkRows` 改 JOIN~~ | ✅ 2026-12-10 完成。連 `typeQuestionIds` 一起拿掉。斜率降為 1/4，見「成長曲線」。**它確實動到了占比的計數語意**（不再含題組子題與停用題），所以積分發放率有變，幅度取決於題庫裡題組的比例 |
+| N+1：`2 × 觀念數` 支候選查詢 | 未決。現在是固定成本的主要項（20 個觀念約 24 ms）。沒有 per-partition LIMIT 可以合批，要省就得改成一支 UNION ALL 或下 hint 走難度索引 |
 | 窗寬要不要跟題池走 | 未決。`take` 改成 `max(5, ceil(池大小 × k))` 會提高覆蓋率但壓低每題分數，要連 POINTS.md 的表一起重算 |
-| `conceptWeights` 改名 | 權重的概念是對的（題數決定觀念的出現頻率），但實現它的是 `allowedIdsByConcept` 的大小，不是這張表的值。叫 `conceptQuestionCounts` 之類的會更誠實 |
+| `conceptWeights` 改名 | 2026-12-10 之後它的值在無篩選時**真的**就是權重了，所以這個名字沒那麼糟；但它同時還兼著「候選觀念清單」和 `.size` 兩個身分。叫 `conceptQuestionCounts` 仍然會更誠實 |

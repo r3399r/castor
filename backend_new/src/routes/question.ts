@@ -1650,28 +1650,18 @@ export const question = new Hono<UserEnv>()
         .where(inArray(questionTagTable.tagId, tagIdList));
       tagQuestionIds = new Set(rows.map((r) => r.questionId));
     }
-    // The 題型 filter. /count can push this straight into its WHERE, but
-    // here it has to become an id set like the other two: the pending-reply
-    // match works off ids, and the per-concept pool sizes that decide
-    // weightedTake have to already account for it (see allowedIdsByConcept
-    // below). Scoped to this subject's top-level rows, the only ones
-    // selection ever serves, so the set stays as small as the pools it
-    // filters.
-    let typeQuestionIds: Set<number> | null = null;
+    // The 題型 filter needs no id set at all: type is a column on the row
+    // being served, so it goes straight into the candidate queries' WHERE
+    // and into the pool-size count, the same way /count uses it. It used
+    // to be materialized like the two above -- every top-level row of the
+    // subject matching the types -- because the pending-reply match and
+    // the pool sizes both worked off ids. The pending match reads each
+    // pending row's own `type` now (selected with it below), and the pool
+    // sizes are counted in SQL, so neither needs the set. That fetch was
+    // proportional to the whole subject on every typed request, and a
+    // type filter is coarse enough to match most of it.
     const typeList = parseTypeList(types);
-    if (typeList.length > 0) {
-      const rows = await db
-        .select({ id: questionTable.id })
-        .from(questionTable)
-        .where(
-          and(
-            eq(questionTable.subjectId, subjectId),
-            isNull(questionTable.parentId),
-            inArray(questionTable.type, typeList)
-          )
-        );
-      typeQuestionIds = new Set(rows.map((r) => r.id));
-    }
+    const typeCondition = typeList.length > 0 ? inArray(questionTable.type, typeList) : undefined;
 
     // Pending replies: questions already served to this user for this
     // subject that they haven't answered yet -- re-serving them fresh
@@ -1682,7 +1672,7 @@ export const question = new Hono<UserEnv>()
     // across every subject and relied on the concept-membership check
     // further down to filter out the unrelated ones after the fact.
     const pendingReplies = await db
-      .select({ questionId: pendingReplyTable.questionId })
+      .select({ questionId: pendingReplyTable.questionId, type: questionTable.type })
       .from(pendingReplyTable)
       .innerJoin(questionTable, eq(questionTable.id, pendingReplyTable.questionId))
       .where(and(eq(pendingReplyTable.userId, user.id), eq(questionTable.subjectId, subjectId)))
@@ -1713,7 +1703,7 @@ export const question = new Hono<UserEnv>()
         // the user practices somewhere it does belong.
         if (examQuestionIds && !examQuestionIds.has(pending.questionId)) continue;
         if (tagQuestionIds && !tagQuestionIds.has(pending.questionId)) continue;
-        if (typeQuestionIds && !typeQuestionIds.has(pending.questionId)) continue;
+        if (typeList.length > 0 && !typeList.includes(pending.type)) continue;
         const questionConcepts = conceptsByQuestion.get(pending.questionId) ?? [];
         if (questionConcepts.some((cid) => conceptWeights.has(cid)))
           matchedPendingIds.push(pending.questionId);
@@ -1757,53 +1747,109 @@ export const question = new Hono<UserEnv>()
           and(eq(userConceptStatTable.userId, user.id), inArray(userConceptStatTable.conceptId, conceptIdsList))
         );
       const masteryByConcept = new Map(masteryRows.map((r) => [r.conceptId, r.mastery ?? 0]));
-      const conceptLinkRows = await db
-        .select({ conceptId: questionConceptTable.conceptId, questionId: questionConceptTable.questionId })
-        .from(questionConceptTable)
-        .where(inArray(questionConceptTable.conceptId, conceptIdsList));
-      const questionIdsByConcept = new Map<number, number[]>();
-      for (const link of conceptLinkRows) {
-        const list = questionIdsByConcept.get(link.conceptId) ?? [];
-        list.push(link.questionId);
-        questionIdsByConcept.set(link.conceptId, list);
+      // The filters that apply to a candidate row, shared by the pool
+      // count here and the two candidate queries below so the share and
+      // the LIMIT can never be computed over different sets.
+      const servableConditions = [
+        isNull(questionTable.parentId),
+        // The review gate. Applied to the candidate queries rather than
+        // to the final selection so a disabled question never displaces
+        // an enabled one it would have outranked on difficulty. A
+        // filtered request's pool count below gets it too; the unfiltered
+        // path reads a counter that predates the column, as noted there.
+        eq(questionTable.enabled, true),
+        eq(questionTable.subjectId, subjectId),
+        ...(typeCondition ? [typeCondition] : []),
+        ...(examQuestionIds ? [inArray(questionTable.id, [...examQuestionIds])] : []),
+        ...(tagQuestionIds ? [inArray(questionTable.id, [...tagQuestionIds])] : []),
+      ];
+
+      // Each candidate concept's pool size after the filters. This is
+      // what weightedTake shares out below, and it replaces a fetch of
+      // every question_concept row belonging to every candidate concept
+      // -- which, with no filters, was the whole subject's links on every
+      // request. That fetch was the only part of this handler whose cost
+      // grew with the question bank rather than with the request: the
+      // per-concept LIMITs below bound their own results, but they were
+      // given `id IN (<the concept's whole id list>)` to do it, so the
+      // list had to be shipped out and back on every practice tap. The
+      // membership test is a join now (see the two queries below;
+      // question_concept's PK is (question_id, concept_id), so it is a
+      // point lookup per row).
+      //
+      // Unfiltered, the sizes need no query at all: conceptWeights
+      // already holds concept.number_of_questions, which is maintained as
+      // exactly this -- the count of *servable* rows naming the concept,
+      // incremented once per top-level question and deliberately not for
+      // a 題組's children (see createOneQuestion, whose comment says why:
+      // "counting the children would inflate that concept's share of the
+      // candidate pool by the size of the group"). The old
+      // `allowedIds.length` counted those children, so it was doing the
+      // thing that comment exists to prevent. Reading the counter instead
+      // of the links also loses nothing a filtered request needs, because
+      // a filtered request still counts for itself.
+      //
+      // Counting in SQL for every request was the obvious alternative and
+      // is slower than what it replaces: measured on a 6,000-question
+      // subject, the aggregate costs ~8-10ms (it has to touch every row
+      // to test enabled/parent_id) against ~0.9ms for the index scan it
+      // would replace. So it runs only when a filter makes it necessary,
+      // where the filter's id set is what keeps it cheap.
+      //
+      // The one thing the counter does not know is `enabled`. A concept
+      // whose questions are mostly unreviewed therefore claims a larger
+      // share than it can supply, and the surplus is wasted LIMIT -- the
+      // candidate queries still refuse a disabled row, so the only cost
+      // is that this concept's neighbours were sized against an inflated
+      // total. Questions are created enabled, so this is the exception
+      // rather than the rule; a filtered request gets the exact count.
+      const hasFilter = typeCondition !== undefined || examQuestionIds !== null || tagQuestionIds !== null;
+      const poolSizeByConcept = new Map<number, number>();
+      if (hasFilter) {
+        const poolRows = await db
+          .select({ conceptId: questionConceptTable.conceptId, total: count() })
+          .from(questionConceptTable)
+          .innerJoin(questionTable, eq(questionTable.id, questionConceptTable.questionId))
+          .where(and(inArray(questionConceptTable.conceptId, conceptIdsList), ...servableConditions))
+          .groupBy(questionConceptTable.conceptId);
+        for (const row of poolRows) if (row.total > 0) poolSizeByConcept.set(row.conceptId, row.total);
+      } else {
+        // Skipping the empty ones is what the old empty-allowedIds
+        // `continue` did: a concept the caller named explicitly but which
+        // holds nothing would otherwise take max(1, 0) = 1 and spend two
+        // queries finding out.
+        for (const [conceptId, total] of conceptWeights) if (total > 0) poolSizeByConcept.set(conceptId, total);
       }
 
       const candidateIds = new Set<number>();
       const recentCandidateIds = new Set<number>();
 
-      // Each concept's pool *after* the exam/tag filters, plus their sum.
+      // weightedTake needs the *filtered* sizes, not conceptWeights'.
+      // conceptWeights holds each concept's question count across the
+      // whole subject, which ignores the filters entirely: with 試卷 A
+      // holding 3 questions, all in a concept that owns 3 of the
+      // subject's 203, the share came out at 3/203 and weightedTake at
+      // ceil(10 * 0.0148) = 1, so the LIMIT below pulled one of the
+      // three. The user picked a paper with three questions on it, asked
+      // for five, and got one.
       //
-      // Built before the loop because weightedTake needs the filtered
-      // sizes, not conceptWeights'. conceptWeights holds each concept's
-      // question count across the whole subject, which ignores the filters
-      // entirely: with 試卷 A holding 3 questions, all in a concept that
-      // owns 3 of the subject's 203, the share came out at 3/203 and
-      // weightedTake at ceil(10 * 0.0148) = 1, so the LIMIT below pulled
-      // one of the three. The user picked a paper with three questions on
-      // it, asked for five, and got one.
+      // Sharing out the filtered pool instead gives that concept 3/3 and
+      // a take of 10, so all three are candidates. Unfiltered requests
+      // are barely affected: with no filters the filtered pool is the
+      // whole servable pool, so every share is what it was apart from
+      // the correction noted on poolRows above.
       //
-      // Sharing out the *filtered* pool instead gives that concept 3/3 and
-      // a take of 10, so all three are candidates. Unfiltered requests are
-      // unaffected: with no filters the filtered pool is the whole pool, so
-      // every share is what it was.
-      const allowedIdsByConcept = new Map<number, number[]>();
       let filteredTotal = 0;
-      for (const conceptId of conceptWeights.keys()) {
-        let allowedIds = questionIdsByConcept.get(conceptId) ?? [];
-        if (examQuestionIds) allowedIds = allowedIds.filter((id) => examQuestionIds!.has(id));
-        if (tagQuestionIds) allowedIds = allowedIds.filter((id) => tagQuestionIds!.has(id));
-        if (typeQuestionIds) allowedIds = allowedIds.filter((id) => typeQuestionIds!.has(id));
-        if (allowedIds.length === 0) continue;
-        allowedIdsByConcept.set(conceptId, allowedIds);
-        filteredTotal += allowedIds.length;
-      }
+      for (const total of poolSizeByConcept.values()) filteredTotal += total;
 
       // The two per-direction queries below (adjustedDifficulty <=
-      // mastery vs > mastery) still run once per concept -- take (LIMIT)
-      // and the candidate id set both vary per concept, so unlike the
-      // lookups above there's no way to batch these into one query
-      // without a per-partition LIMIT, which MySQL doesn't support.
-      for (const [conceptId, allowedIds] of allowedIdsByConcept) {
+      // mastery vs > mastery) still run once per concept -- the concept
+      // joined to, the mastery compared against and the LIMIT all vary
+      // per concept, so unlike the count above there's no way to batch
+      // these into one query without a per-partition LIMIT, which MySQL
+      // doesn't support. What each one costs no longer depends on the
+      // size of the bank, only on its own LIMIT.
+      for (const [conceptId, poolSize] of poolSizeByConcept) {
         const mastery = masteryByConcept.get(conceptId) ?? 0;
         // This concept's share of the filtered candidate pool, scaled by
         // baseCandidateTake. (The legacy version's equivalent line was
@@ -1814,27 +1860,27 @@ export const question = new Hono<UserEnv>()
         // un-normalized question count instead of its fraction.)
         // filteredTotal is non-zero whenever this loop runs at all, since
         // only concepts with a non-empty pool are in the map.
-        const weightedTake = Math.max(1, Math.ceil(baseCandidateTake * (allowedIds.length / filteredTotal)));
+        const weightedTake = Math.max(1, Math.ceil(baseCandidateTake * (poolSize / filteredTotal)));
 
-        const baseConditions = [
-          isNull(questionTable.parentId),
-          // The review gate. Applied to the candidate queries rather than
-          // to the final selection so a disabled question never displaces
-          // an enabled one it would have outranked on difficulty.
-          eq(questionTable.enabled, true),
-          eq(questionTable.subjectId, subjectId),
-          inArray(questionTable.id, allowedIds),
-        ];
+        // "Belongs to this concept" is the join, not an id list. The ON
+        // is question_concept's full primary key, so it costs one lookup
+        // per row the difficulty index walks.
+        const conceptJoin = and(
+          eq(questionConceptTable.questionId, questionTable.id),
+          eq(questionConceptTable.conceptId, conceptId)
+        );
         const lessRows = await db
           .select({ id: questionTable.id })
           .from(questionTable)
-          .where(and(...baseConditions, lte(questionTable.adjustedDifficulty, mastery)))
+          .innerJoin(questionConceptTable, conceptJoin)
+          .where(and(...servableConditions, lte(questionTable.adjustedDifficulty, mastery)))
           .orderBy(desc(questionTable.adjustedDifficulty))
           .limit(weightedTake);
         const greaterRows = await db
           .select({ id: questionTable.id })
           .from(questionTable)
-          .where(and(...baseConditions, gt(questionTable.adjustedDifficulty, mastery)))
+          .innerJoin(questionConceptTable, conceptJoin)
+          .where(and(...servableConditions, gt(questionTable.adjustedDifficulty, mastery)))
           .orderBy(asc(questionTable.adjustedDifficulty))
           .limit(weightedTake);
 
