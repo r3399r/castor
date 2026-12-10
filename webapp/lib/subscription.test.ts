@@ -6,6 +6,7 @@ import {
   formatTaiwanDate,
   getSubscriptionPlan,
   isDayPassPlanCode,
+  planDisplayLabel,
   planOffer,
   subscriptionPlans,
 } from './subscription'
@@ -43,8 +44,9 @@ describe('getSubscriptionPlan', () => {
   })
 
   it('returns undefined for a retired or unknown code', () => {
-    // `annual` was retired on 2026-11-10 and still appears in stored
-    // periods, so every caller has to tolerate this.
+    // `annual` was retired on 2026-11-10. Production never stored one,
+    // but a code the catalog does not have is not hypothetical -- `grant`
+    // is one -- so every caller has to tolerate this.
     expect(getSubscriptionPlan('annual')).toBeUndefined()
     expect(getSubscriptionPlan('whatever-ships-next')).toBeUndefined()
     expect(getSubscriptionPlan(null)).toBeUndefined()
@@ -88,7 +90,45 @@ describe('formatPlanPrice', () => {
   })
 })
 
+describe('planDisplayLabel', () => {
+  it('names a plan on sale with its price', () => {
+    expect(planDisplayLabel('monthly', 179)).toBe('月繳訂閱 · NT$179／月')
+    expect(planDisplayLabel('days90', 549)).toBe('90 天 · NT$549／90 天')
+  })
+
+  it('names a hand grant with no price at all', () => {
+    // Not 「贈送訂閱 · ／月」 and certainly not NT$179: nobody is being
+    // charged, and there is no period to quote a rate in. A grant was
+    // stored as `monthly` until 2026-12-11, which is exactly how the
+    // card came to advertise a price to someone who had paid nothing.
+    expect(planDisplayLabel('grant', undefined)).toBe('贈送訂閱')
+    // An amount cannot arrive for it -- the code is not in /info/plans --
+    // but if one did, it is still not a price for this.
+    expect(planDisplayLabel('grant', 179)).toBe('贈送訂閱')
+  })
+
+  it('falls back to the code itself for a plan neither list knows', () => {
+    // Nothing in the database reaches this branch today; `annual`,
+    // retired 2026-11-10, is what it was written for. Ugly on purpose: a
+    // stored period must still render, and inventing a name for a plan we
+    // no longer define would be a guess on screen.
+    expect(planDisplayLabel('annual', undefined)).toBe('目前方案 · annual')
+    expect(planDisplayLabel(null, undefined)).toBe('目前方案 · -')
+  })
+
+  it('shows the period alone for a sale plan whose price has not loaded', () => {
+    expect(planDisplayLabel('monthly', null)).toBe('月繳訂閱 · ／月')
+  })
+})
+
 describe('the plan catalog', () => {
+  it('does not offer the hand-grant code for sale', () => {
+    // The page renders one buyable card per entry, so a code in here is
+    // an offer. The grant's label lives in the not-for-sale list
+    // instead, which is what planDisplayLabel reads.
+    expect(subscriptionPlans.map((plan) => plan.code)).not.toContain('grant')
+  })
+
   it('has unique codes', () => {
     const codes = subscriptionPlans.map((plan) => plan.code)
     expect(new Set(codes).size).toBe(codes.length)

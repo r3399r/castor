@@ -155,6 +155,48 @@ export const listSubscriptionHistory = async (
 export const DEFAULT_GRANT_DAYS = 30;
 
 /**
+ * The plan code a hand-granted period is stored under.
+ *
+ * **Deliberately absent from `PLANS`**, and that absence is the whole
+ * design rather than an omission. A grant has no price, no ECPay item
+ * name and no provider behind it, so an entry in the catalog -- whose
+ * header calls itself "the only place a price is stated" -- would have to
+ * invent all three. Being outside it is what gives four correct
+ * behaviours for free:
+ *
+ *   - `storedEndIncludesGrace` answers false, so a period chained onto a
+ *     grant starts where the grant actually ends. That was a real defect
+ *     while grants were stored as `monthly`: the stored end is exactly
+ *     `days` long and has no renewal grace in it, but the code said
+ *     recurring, so chaining subtracted three days that were never
+ *     there.
+ *   - `POST /payment/checkout` answers UNKNOWN_PLAN for it, so nobody
+ *     can ask to be charged for a grant.
+ *   - `GET /api/info/plans` does not advertise it.
+ *   - `findRecurringPlan` answers undefined, so no webhook can attach a
+ *     `payment_order` to one.
+ *
+ * It replaced `monthly` as `setSubscription`'s default on 2026-12-11.
+ * Before that a grant borrowed the monthly plan's code and inherited its
+ * marketing with it: the status card read 「月繳訂閱 · NT$179／月」 to
+ * somebody whose card would never be charged, and `/subscription` offered
+ * them 「恢復訂閱」 -- an upgrade path that existed only because the two
+ * codes were the same string, and that chained the new period three days
+ * early. Nothing was migrated because there was nothing to migrate:
+ * production went live with no subscription history, so no `monthly` row
+ * that is really a grant exists. Should one ever turn up it came from a
+ * dev database, and `provider IS NULL` is what identifies it -- a hand
+ * grant writes no provider.
+ *
+ * The webapp needs a label for it, and gets one from its own
+ * not-for-sale list -- see `notForSalePlanNames` in
+ * `webapp/lib/subscription.ts`. A code neither catalog knows still
+ * renders as the raw string, which is the fallback a future retirement
+ * will land in.
+ */
+export const GRANT_PLAN_CODE = 'grant';
+
+/**
  * Live subscriptions for a set of users, keyed by user id.
  *
  * The single-user lookup repeated per row would be one query per user on
@@ -197,12 +239,25 @@ export const findActiveSubscriptions = async (
  *
  * Returns the resulting state, so the caller never has to re-read to
  * find out what happened.
+ *
+ * The no-op is worth stating in the UI rather than only here: asking for
+ * 90 days for somebody who still holds 20 changes nothing, and the
+ * returned `currentPeriodEnd` is then the old one rather than the date
+ * that was asked for. Extending is a different operation
+ * (`extendSubscriptionByDays`) and belongs to the day pass, which is paid
+ * for.
+ *
+ * `plan` defaults to GRANT_PLAN_CODE, not to a plan that is for sale --
+ * see that constant for why the distinction is load-bearing.
  */
 export const setSubscription = async (
   db: Db,
   userId: number,
   active: boolean,
-  { plan = 'monthly', days = DEFAULT_GRANT_DAYS }: { plan?: string; days?: number } = {}
+  {
+    plan = GRANT_PLAN_CODE,
+    days = DEFAULT_GRANT_DAYS,
+  }: { plan?: string; days?: number } = {}
 ): Promise<ActiveSubscription | undefined> => {
   const existing = await db
     .select({
@@ -376,10 +431,11 @@ export const renewSubscriptionPeriod = async (
  * but subtracting it from a day pass would take back three days the user
  * bought.
  *
- * A plan code no longer in the catalog -- `annual`, retired 2026-11-10 --
- * is treated as ungraced. That errs towards three extra days rather than
- * silently shortening access somebody paid for, which is the direction to
- * be wrong in.
+ * A plan code the catalog does not have is treated as ungraced, which is
+ * the answer `grant` needs and the reason it is not in `PLANS`: a granted
+ * end is exact. For a retired code it errs towards three extra days
+ * rather than silently shortening access somebody paid for, which is the
+ * direction to be wrong in.
  */
 const storedEndIncludesGrace = (planCode: string): boolean => {
   const plan = findPlan(planCode);

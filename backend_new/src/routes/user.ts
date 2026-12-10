@@ -73,8 +73,17 @@ export const userPointsBodySchema = z.object({
 
 export const userSubscriptionBodySchema = z.object({
   active: z.boolean(),
+  /**
+   * Omitted by every caller there is, and meant to stay that way: the
+   * default is GRANT_PLAN_CODE, which is the honest code for a period
+   * nobody paid for. Passing a code that *is* for sale stores a period
+   * claiming a plan with a price behind it -- which is what this route
+   * did until 2026-12-11, when the default was `monthly`.
+   */
   plan: z.string().min(1).max(32).optional(),
-  // Length of the granted period. Ignored when active is false.
+  // Length of the granted period, in days. Ignored when active is false,
+  // and ignored when the user already holds a period that has not
+  // lapsed -- granting is idempotent, so it cannot lengthen one.
   days: z.number().int().positive().max(3650).optional(),
 });
 
@@ -301,7 +310,7 @@ const historyDoc = describeRoute({
 const putSubscriptionDoc = describeRoute({
   summary: "Grant or revoke a user's subscription (admin)",
   description:
-    'Exists because a granted subscription has no payment behind it: without this the only way to exercise anything behind the paywall is to write to the database by hand. Idempotent in both directions.',
+    "Exists because a granted subscription has no payment behind it: without this the only way to exercise anything behind the paywall is to write to the database by hand. Idempotent in both directions -- which also means granting cannot lengthen a period that has not lapsed, so `days` is ignored for a user who is already covered, and the `expiresAt` that comes back is the period they already had. The period is stored under the `grant` plan code, which is not in the sale catalog: it has no price, checkout refuses it, and nothing chains a renewal grace onto it.",
   tags: ['user', 'admin'],
   responses: {
     200: {

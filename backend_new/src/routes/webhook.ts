@@ -265,8 +265,8 @@ const recordNotification = async (db: Db, payload: Payload, source: string): Pro
 
   // findRecurringPlan, not findPlan: a payment_order is by definition an
   // agreement, so a row naming a day pass would be corrupt rather than
-  // something to renew. `annual`, retired 2026-11-10, also lands here --
-  // logged and acknowledged rather than guessed at.
+  // something to renew, and so would a code the catalog has retired.
+  // Either way: logged and acknowledged rather than guessed at.
   const plan = findRecurringPlan(order.plan);
   if (plan === undefined) {
     console.error(

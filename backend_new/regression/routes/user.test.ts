@@ -27,6 +27,7 @@ import {
   userSubscriptionTable,
   userTable,
 } from 'src/db/schema';
+import { DEFAULT_GRANT_DAYS, GRANT_PLAN_CODE } from 'src/lib/subscription';
 import { ADMIN_EMAILS } from 'src/middleware/adminAuth';
 import {
   getUserAnalysisResponseSchema,
@@ -714,6 +715,162 @@ describe('user routes', () => {
       expect(rows[0].name).toBe('Other Name');
       const mine = await getDb().select().from(userTable).where(eq(userTable.id, userId));
       expect(mine[0].name).toBe('My New Name');
+    });
+  });
+
+  /**
+   * The admin grant, which had no test of its own until 2026-12-11 --
+   * the day its stored plan code changed from `monthly` to `grant` and
+   * the admin page started choosing a length.
+   */
+  describe('PUT /:id/subscription', () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    const putSubscription = (id: number | string, body: unknown) =>
+      app.request(`/api/user/${id}/subscription`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const periodsOf = (userId: number) =>
+      getDb().select().from(userSubscriptionTable).where(eq(userSubscriptionTable.userId, userId));
+
+    /** Days from now to `iso`, rounded -- the figure the admin asked for. */
+    const daysFromNow = (iso: string) =>
+      Math.round((new Date(iso).getTime() - Date.now()) / DAY_MS);
+
+    it('grants 30 days by default, stored under the grant plan code', async () => {
+      const userId = await seedUser();
+
+      const res = await putSubscription(userId, { active: true });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { active: boolean; plan: string; expiresAt: string };
+
+      // Not `monthly`. A code that is for sale would put a price and a
+      // charge date behind a period nobody paid for, and would make
+      // storedEndIncludesGrace subtract a grace that is not there.
+      expect(body).toMatchObject({ active: true, plan: GRANT_PLAN_CODE });
+      expect(daysFromNow(body.expiresAt)).toBe(DEFAULT_GRANT_DAYS);
+
+      const [period] = await periodsOf(userId);
+      expect(period.plan).toBe(GRANT_PLAN_CODE);
+      expect(period.status).toBe('active');
+      // What tells a granted period from a bought one, and what a
+      // backfill would have to key off.
+      expect(period.provider).toBeNull();
+    });
+
+    it('is not a plan anyone can be charged for', async () => {
+      // The other half of the same decision: the code the grant is
+      // stored under is absent from the sale catalog, so checkout cannot
+      // accept it however it is asked for.
+      const userId = await seedUser();
+      await putSubscription(userId, { active: true });
+      vi.mocked(verifyIdTokenUid).mockResolvedValue('fixture-uid');
+
+      const res = await app.request('/api/payment/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: GRANT_PLAN_CODE }),
+      });
+      // UNKNOWN_PLAN rather than a validation error: the body schema
+      // takes any string, and it is the catalog lookup that refuses --
+      // which is the guard that keeps working if the schema is widened.
+      expect(res.status).toBe(404);
+      expect(await res.json()).toMatchObject({ code: 'UNKNOWN_PLAN' });
+    });
+
+    it('honours the length the admin asked for', async () => {
+      const userId = await seedUser();
+
+      const body = (await (
+        await putSubscription(userId, { active: true, days: 90 })
+      ).json()) as { expiresAt: string };
+
+      expect(daysFromNow(body.expiresAt)).toBe(90);
+    });
+
+    it('changes nothing for a user who is already covered, and says so', async () => {
+      // Granting is idempotent -- it answers "make sure this user has
+      // access", so it cannot lengthen a live period. The response is
+      // then the period they already had, which is what lets the admin
+      // page tell the difference instead of reporting a 90-day grant it
+      // did not make.
+      const userId = await seedUser();
+      const first = (await (
+        await putSubscription(userId, { active: true, days: 10 })
+      ).json()) as { expiresAt: string };
+
+      const second = (await (
+        await putSubscription(userId, { active: true, days: 90 })
+      ).json()) as { expiresAt: string };
+
+      expect(second.expiresAt).toBe(first.expiresAt);
+      expect(daysFromNow(second.expiresAt)).toBe(10);
+      expect(await periodsOf(userId)).toHaveLength(1);
+    });
+
+    it('grants a fresh period once an earlier one has lapsed', async () => {
+      const userId = await seedUser();
+      await getDb().insert(userSubscriptionTable).values({
+        userId,
+        plan: GRANT_PLAN_CODE,
+        status: 'active',
+        currentPeriodStart: new Date(Date.now() - 60 * DAY_MS),
+        currentPeriodEnd: new Date(Date.now() - DAY_MS),
+        createdAt: new Date(),
+      });
+
+      const body = (await (
+        await putSubscription(userId, { active: true })
+      ).json()) as { active: boolean; expiresAt: string };
+
+      expect(body.active).toBe(true);
+      expect(daysFromNow(body.expiresAt)).toBe(DEFAULT_GRANT_DAYS);
+      // The lapsed row is closed rather than left `active`, which is what
+      // unique_active_subscription requires.
+      const periods = await periodsOf(userId);
+      expect(periods).toHaveLength(2);
+      expect(periods.filter((p) => p.status === 'active')).toHaveLength(1);
+    });
+
+    it('revokes by cancelling the period, keeping it as history', async () => {
+      const userId = await seedUser();
+      await putSubscription(userId, { active: true });
+
+      const res = await putSubscription(userId, { active: false });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ active: false, plan: null, expiresAt: null });
+
+      // Cancelled, not deleted: the row is the record that they ever had
+      // access at all.
+      const [period] = await periodsOf(userId);
+      expect(period.status).toBe('cancelled');
+    });
+
+    it('rejects a days value outside the accepted range', async () => {
+      const userId = await seedUser();
+
+      expect((await putSubscription(userId, { active: true, days: 0 })).status).toBe(400);
+      expect((await putSubscription(userId, { active: true, days: 3651 })).status).toBe(400);
+      expect(await periodsOf(userId)).toHaveLength(0);
+    });
+
+    it('404s an unknown user', async () => {
+      expect((await putSubscription(999999, { active: true })).status).toBe(404);
+    });
+
+    it('rejects a non-admin caller', async () => {
+      const userId = await seedUser();
+
+      vi.mocked(verifyIdToken).mockResolvedValue(null);
+      expect((await putSubscription(userId, { active: true })).status).toBe(401);
+
+      vi.mocked(verifyIdToken).mockResolvedValue('someone-else@example.com');
+      expect((await putSubscription(userId, { active: true })).status).toBe(403);
+
+      expect(await periodsOf(userId)).toHaveLength(0);
     });
   });
 

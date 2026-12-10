@@ -22,10 +22,11 @@ export type SubscriptionPlanCode = 'monthly' | 'days30' | 'days90' | 'days365'
  *     or at a convenience store, which is the whole point: a student
  *     without a credit card cannot buy the recurring plan at all.
  *
- * `annual` was retired on 2026-11-10 and replaced by the 365-day pass.
- * The code may still appear in a stored period, so anything rendering a
- * historical plan has to tolerate an unknown code -- see
- * getSubscriptionPlan returning undefined.
+ * This list is what is for *sale*, which is not every code a stored
+ * period can carry: `grant` is handed out by an admin and `annual` was
+ * retired on 2026-11-10, so anything rendering a stored plan has to
+ * tolerate a code that is not here -- see getSubscriptionPlan returning
+ * undefined.
  */
 export type SubscriptionPlan = {
   code: SubscriptionPlanCode
@@ -76,6 +77,53 @@ export function getSubscriptionPlan(code: string | null | undefined) {
   return subscriptionPlans.find((plan) => plan.code === code)
 }
 
+/**
+ * Stored plan codes that are not for sale, and what to call them.
+ *
+ * Separate from `subscriptionPlans` on purpose: that list is the sale
+ * catalogue -- `/subscription` maps over it to render one buyable card
+ * per entry -- so putting a code in it is offering it. These codes can
+ * only arrive in a period that already exists, and all they need is a
+ * name.
+ *
+ * `grant` is a period an admin opened by hand (`GRANT_PLAN_CODE` in
+ * `backend_new/src/lib/subscription.ts`). Before 2026-12-11 a grant
+ * borrowed `monthly`, so the status card read 「月繳訂閱 · NT$179／月」
+ * to somebody whose card would never be charged. It has no price here
+ * because there is no price to state -- see `planDisplayLabel`.
+ *
+ * A code in neither list still renders, as the raw string. Nothing
+ * reaches that branch today -- `annual`, retired 2026-11-10, would, but
+ * production has never stored one -- and it is left unlabelled on purpose
+ * rather than given a name nobody has decided on.
+ */
+const notForSalePlanNames: Record<string, string> = {
+  grant: '贈送訂閱',
+}
+
+/**
+ * How a stored period names its plan, priced only when a price exists.
+ *
+ * Three cases in one place, because two screens print this and a third
+ * ought to: a plan on sale gets its name and price, a not-for-sale code
+ * gets its name alone, and an unknown code falls back to itself so the
+ * line says *something* rather than disappearing.
+ */
+export function planDisplayLabel(
+  code: string | null | undefined,
+  amount: number | null | undefined
+): string {
+  const plan = getSubscriptionPlan(code)
+  if (plan) return `${plan.name} · ${formatPlanPrice(plan, amount)}`
+
+  const name = code ? notForSalePlanNames[code] : undefined
+  // No price, and no `／月` either: a granted period has no unit to be
+  // quoted in, and printing an empty one reads as a missing number.
+  if (name) return name
+
+  return `目前方案 · ${code ?? '-'}`
+}
+
 /** `NT$179／月`, or just the period when the price is not known yet. */
 export function formatPlanPrice(plan: SubscriptionPlan, amount: number | null | undefined) {
   if (typeof amount !== 'number') return `／${plan.periodLabel}`
@@ -103,9 +151,11 @@ export type DayPassPaymentMethod = (typeof dayPassPaymentMethods)[number]['value
  * Whether a stored plan code is a day pass.
  *
  * One definition, because two screens branch on it and they must not
- * disagree. An unknown code -- `annual`, retired on 2026-11-10, or
- * anything a future release adds -- is not a pass: treating it as one
- * would promise "不會自動續訂" about an agreement we cannot see.
+ * disagree. A code that is not on the list -- `grant`, or anything a
+ * future release adds -- is not a pass: treating it as one would promise
+ * "不會自動續訂" about an agreement we cannot see. A grant does not renew
+ * either, but it is `deriveSubscriptionView`'s `unmanaged` state that
+ * says so, not this.
  */
 export function isDayPassPlanCode(code: string | null | undefined) {
   return getSubscriptionPlan(code)?.kind === 'dayPass'

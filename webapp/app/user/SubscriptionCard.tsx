@@ -7,10 +7,10 @@ import { isBetaMode } from '@/lib/beta'
 import { usePlanAmounts, type PlanAmounts } from '@/hooks/usePlanAmounts'
 import {
   deriveSubscriptionView,
-  formatPlanPrice,
   formatTaiwanDate,
   getSubscriptionPlan,
   isDayPassPlanCode,
+  planDisplayLabel,
   type SubscriptionView,
 } from '@/lib/subscription'
 import {
@@ -30,10 +30,12 @@ import type {
 import styles from './user.module.css'
 
 function PlanLine({ planCode, amounts }: { planCode: string; amounts: PlanAmounts | null }) {
-  const plan = getSubscriptionPlan(planCode)
+  // The three cases live in planDisplayLabel: a plan on sale, a stored
+  // code that is not for sale and so has no price (a hand grant), and a
+  // code neither list knows.
   return (
     <p className={styles.subscriptionPlan}>
-      {plan ? `${plan.name} · ${formatPlanPrice(plan, amounts?.[plan.code])}` : `目前方案 · ${planCode}`}
+      {planDisplayLabel(planCode, amounts?.[planCode])}
     </p>
   )
 }

@@ -5801,7 +5801,7 @@
       "put": {
         "operationId": "putApiUserByIdSubscription",
         "summary": "Grant or revoke a user's subscription (admin)",
-        "description": "Exists because a granted subscription has no payment behind it: without this the only way to exercise anything behind the paywall is to write to the database by hand. Idempotent in both directions.",
+        "description": "Exists because a granted subscription has no payment behind it: without this the only way to exercise anything behind the paywall is to write to the database by hand. Idempotent in both directions -- which also means granting cannot lengthen a period that has not lapsed, so `days` is ignored for a user who is already covered, and the `expiresAt` that comes back is the period they already had. The period is stored under the `grant` plan code, which is not in the sale catalog: it has no price, checkout refuses it, and nothing chains a renewal grace onto it.",
         "tags": [
           "user",
           "admin"
