@@ -43,7 +43,7 @@ const categorySchema = z.object({ id: z.number().int(), name: z.string() });
  * `.describe()` is not a comment -- it reaches the generated document,
  * and so reaches whoever writes a client against it.
  */
-const guardianSchema = z.object({
+export const guardianSchema = z.object({
   id: z.number().int(),
   guardianId: z.number().int(),
   code: z.string(),
@@ -81,6 +81,8 @@ export const postGuardianInvestResponseSchema = z.object({
 });
 
 type GuardianDto = z.infer<typeof guardianSchema>;
+
+type Db = UserEnv['Variables']['db'];
 
 /**
  * The OpenAPI entries for the two routes below.
@@ -137,33 +139,54 @@ const toDto = (row: {
   };
 };
 
+/**
+ * Every guardian one user owns, in whatever order the rows come back --
+ * there is no ORDER BY here, and there was none before this was lifted
+ * out of the handler below.
+ *
+ * Exported because GET /api/user/:id/guardian (the admin per-user view)
+ * reports the same rows through a different gate: requireAdmin instead of
+ * requireUser, since the admin is not the owner and may have no user row
+ * of their own at all. A second copy of this query and of `toDto` is the
+ * thing being avoided -- it would drift from this one and the two screens
+ * would disagree about a level.
+ *
+ * It takes a userId rather than the request context on purpose: whose
+ * guardians these are is the caller's question to answer, and the two
+ * callers answer it from different places (the resolved user row here, a
+ * path parameter there).
+ */
+export const loadUserGuardians = async (db: Db, userId: number): Promise<GuardianDto[]> => {
+  const rows = await db
+    .select({
+      id: userGuardianTable.id,
+      guardianId: userGuardianTable.guardianId,
+      code: guardianTable.code,
+      name: guardianTable.name,
+      level: userGuardianTable.level,
+      xp: userGuardianTable.xp,
+      categoryId: charityCategoryTable.id,
+      categoryName: charityCategoryTable.name,
+    })
+    .from(userGuardianTable)
+    .innerJoin(guardianTable, eq(guardianTable.id, userGuardianTable.guardianId))
+    // Left, not inner: guardian.categoryId is NULL for a species tied to
+    // no category, and an inner join would drop that guardian out of the
+    // owner's own collection entirely.
+    .leftJoin(charityCategoryTable, eq(charityCategoryTable.id, guardianTable.categoryId))
+    .where(eq(userGuardianTable.userId, userId));
+
+  return rows.map(toDto);
+};
+
 export const guardian = new Hono<UserEnv>()
   .get('/', listDoc, async (c) => {
     const user = c.get('user');
     const db = c.get('db');
     console.log(`GET /api/guardian userId=${user.id}`);
 
-    const rows = await db
-      .select({
-        id: userGuardianTable.id,
-        guardianId: userGuardianTable.guardianId,
-        code: guardianTable.code,
-        name: guardianTable.name,
-        level: userGuardianTable.level,
-        xp: userGuardianTable.xp,
-        categoryId: charityCategoryTable.id,
-        categoryName: charityCategoryTable.name,
-      })
-      .from(userGuardianTable)
-      .innerJoin(guardianTable, eq(guardianTable.id, userGuardianTable.guardianId))
-      // Left, not inner: guardian.categoryId is NULL for a species tied to
-      // no category, and an inner join would drop that guardian out of the
-      // owner's own collection entirely.
-      .leftJoin(charityCategoryTable, eq(charityCategoryTable.id, guardianTable.categoryId))
-      .where(eq(userGuardianTable.userId, user.id));
-
     return c.json({
-      data: rows.map(toDto),
+      data: await loadUserGuardians(db, user.id),
       totalPoints: user.totalPoints,
     } satisfies z.infer<typeof getGuardianResponseSchema>);
   })

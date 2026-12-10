@@ -472,6 +472,38 @@ export const getAnalysisOverviewResponseSchema = z.object({
 
 export type RiskLevel = z.infer<typeof forgettingRiskItemSchema>['level'];
 
+/**
+ * The three sections, for one user.
+ *
+ * Exported because GET /api/user/:id/analysis -- the admin per-user view
+ * -- reports the same three for a user who is not the caller. The gate is
+ * the only difference between the two: requireAdmin there, requireUser +
+ * requireSubscription here, which is also why the admin route cannot
+ * simply be mounted under /api/analysis/* (an admin has bought nothing,
+ * so requireSubscription would answer 403 on the way in).
+ *
+ * The three queries are independent, so they run concurrently and the
+ * whole thing is no slower than the slowest of them.
+ */
+export const loadAnalysisOverview = async (
+  db: Db,
+  userId: number,
+  { speedDays, riskLimit, progressDays }: z.infer<typeof overviewQuerySchema>
+) => {
+  const [progress, forgettingRisk, speed] = await Promise.all([
+    loadProgress(db, userId, progressDays),
+    loadForgettingRisk(db, userId, riskLimit),
+    loadSpeedComparison(db, userId, speedDays),
+  ]);
+
+  // The object literal is written out here rather than in each handler,
+  // so this is the one place the response's key set is checked against
+  // the schema -- `satisfies` on a variable would not catch a fourth key.
+  return { progress, forgettingRisk, speed } satisfies z.infer<
+    typeof getAnalysisOverviewResponseSchema
+  >;
+};
+
 const overviewDoc = describeRoute({
   summary: 'The subscriber-only analysis page, in one request',
   description:
@@ -517,15 +549,9 @@ export const analysis = new Hono<SubscriptionEnv>()
     );
     const db = c.get('db');
 
-    const [progress, forgettingRisk, speed] = await Promise.all([
-      loadProgress(db, user.id, progressDays),
-      loadForgettingRisk(db, user.id, riskLimit),
-      loadSpeedComparison(db, user.id, speedDays),
-    ]);
-
-    return c.json({
-      progress,
-      forgettingRisk,
-      speed,
-    } satisfies z.infer<typeof getAnalysisOverviewResponseSchema>);
+    // Checked against the schema inside loadAnalysisOverview, which owns
+    // the literal -- see the comment there.
+    return c.json(
+      await loadAnalysisOverview(db, user.id, { speedDays, riskLimit, progressDays })
+    );
   });

@@ -4,7 +4,10 @@ import LearningFooterFoliage from '@/components/learning/LearningFooterFoliage'
 import Navbar from '@/components/Navbar'
 import { PageContainer } from '@/components/layout'
 import AnalysisClient from './AnalysisClient'
-import styles from './analysis.module.css'
+// The stylesheet moved beside the cards it mostly dresses when
+// /admin/user/analysis started rendering them too; this page's own
+// chrome classes (page, header) still live in it.
+import styles from '@/components/analysis/analysis.module.css'
 
 export default function AnalysisPage() {
   return (

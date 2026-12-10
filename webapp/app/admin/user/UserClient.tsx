@@ -188,16 +188,27 @@ export default function UserClient() {
   }
 
   /**
-   * The two writes, rendered identically in the table's 操作 column and
-   * at the foot of each card. `stretch` is the only difference: in a card
-   * they share the full width, in a table cell they stay button-sized.
+   * The two writes and the two per-user views, rendered identically in
+   * the table's 操作 column and at the foot of each card. `stretch` is the
+   * only difference: in a card they share the full width, in a table cell
+   * they stay button-sized.
    *
    * The labels state what the click will do, not what the user currently
    * is -- the 是/否 pill already says that, and a button reading 訂閱
    * would be ambiguous about which way it goes.
+   *
+   * The two reads are links, not buttons: they navigate, and an admin
+   * comparing several users wants to open them in tabs. `?id=` rather
+   * than a path segment because the webapp is a static export -- see the
+   * note on the pages themselves.
    */
   const actions = (user: AdminUser, stretch = false) => (
-    <div className={`flex items-start gap-2 ${stretch ? 'w-full' : ''}`}>
+    // Four controls, so they wrap two by two rather than widening the
+    // table past the viewport: the cell needs a bound for flex-wrap to
+    // fire at all, and a card's full width already provides one.
+    <div
+      className={`flex flex-wrap items-start gap-2 ${stretch ? 'w-full' : 'max-w-[152px]'}`}
+    >
       <button
         type="button"
         onClick={() => toggleSubscription(user)}
@@ -222,6 +233,18 @@ export default function UserClient() {
       >
         {twoLines('調整點數')}
       </button>
+      <a
+        href={`/admin/user/analysis/?id=${user.id}`}
+        className={`${actionButton} ${stretch ? 'flex-1' : ''}`}
+      >
+        {twoLines('學習分析')}
+      </a>
+      <a
+        href={`/admin/user/guardian/?id=${user.id}`}
+        className={`${actionButton} ${stretch ? 'flex-1' : ''}`}
+      >
+        {twoLines('精靈狀態')}
+      </a>
     </div>
   )
 

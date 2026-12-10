@@ -860,6 +860,201 @@
           "updatedAt"
         ]
       },
+      "DailyMastery": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "YYYY-MM-DD, the calendar date stored in the row"
+          },
+          "weightedMastery": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "date",
+          "weightedMastery"
+        ]
+      },
+      "ForgettingRiskItem": {
+        "type": "object",
+        "properties": {
+          "conceptId": {
+            "type": "integer"
+          },
+          "concept": {
+            "type": "string"
+          },
+          "subjectId": {
+            "type": "integer"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every category the subject belongs to, name-sorted. Subject names are not unique -- two exams can both have a 數學 -- so the category is what tells them apart. Empty for a subject filed under no category"
+          },
+          "mastery": {
+            "type": "number",
+            "description": "0-10"
+          },
+          "attemptCount": {
+            "type": "integer"
+          },
+          "lastAttemptAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 8601"
+          },
+          "daysSinceReview": {
+            "type": "integer"
+          },
+          "retention": {
+            "type": "number",
+            "description": "Probability the concept is still recallable now, 0-1. Exponential decay since the last attempt, with a strength that grows with how well it was known"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "description": "retention < 0.5 is high, < 0.75 is medium, otherwise low"
+          }
+        },
+        "required": [
+          "conceptId",
+          "concept",
+          "subjectId",
+          "subject",
+          "categories",
+          "mastery",
+          "attemptCount",
+          "lastAttemptAt",
+          "daysSinceReview",
+          "retention",
+          "level"
+        ]
+      },
+      "SpeedComparison": {
+        "type": "object",
+        "properties": {
+          "subjectId": {
+            "type": "integer"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every category the subject belongs to, name-sorted. Subject names are not unique -- two exams can both have a 數學 -- so the category is what tells them apart. Empty for a subject filed under no category"
+          },
+          "userMedianMs": {
+            "type": "integer"
+          },
+          "platformMedianMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "null until the subject has enough samples platform-wide"
+          },
+          "deltaMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "userMedianMs - platformMedianMs, or null whenever the comparison would be unsound: no platform median yet, or fewer than five timed answers of the caller own"
+          },
+          "accuracy": {
+            "type": "number",
+            "description": "0-100. Reported beside speed, because fast is only good news if the answers were right"
+          },
+          "sampleCount": {
+            "type": "integer",
+            "description": "Timed answers the median was taken over"
+          }
+        },
+        "required": [
+          "subjectId",
+          "subject",
+          "categories",
+          "userMedianMs",
+          "platformMedianMs",
+          "deltaMs",
+          "accuracy",
+          "sampleCount"
+        ]
+      },
+      "Guardian": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "guardianId": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "level": {
+            "type": "integer"
+          },
+          "xp": {
+            "type": "integer"
+          },
+          "nextLevelXp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "XP this guardian still needs for its next level, or null at the maximum"
+          },
+          "category": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "description": "The public-interest category this species supports, or null for one tied to none"
+          }
+        },
+        "required": [
+          "id",
+          "guardianId",
+          "code",
+          "name",
+          "level",
+          "xp",
+          "nextLevelXp",
+          "category"
+        ]
+      },
       "SubscriptionStatus": {
         "type": "object",
         "properties": {
@@ -1054,142 +1249,6 @@
           "paidAt",
           "grantedUntil",
           "createdAt"
-        ]
-      },
-      "DailyMastery": {
-        "type": "object",
-        "properties": {
-          "date": {
-            "type": "string",
-            "description": "YYYY-MM-DD, the calendar date stored in the row"
-          },
-          "weightedMastery": {
-            "type": "number"
-          }
-        },
-        "required": [
-          "date",
-          "weightedMastery"
-        ]
-      },
-      "ForgettingRiskItem": {
-        "type": "object",
-        "properties": {
-          "conceptId": {
-            "type": "integer"
-          },
-          "concept": {
-            "type": "string"
-          },
-          "subjectId": {
-            "type": "integer"
-          },
-          "subject": {
-            "type": "string"
-          },
-          "categories": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Every category the subject belongs to, name-sorted. Subject names are not unique -- two exams can both have a 數學 -- so the category is what tells them apart. Empty for a subject filed under no category"
-          },
-          "mastery": {
-            "type": "number",
-            "description": "0-10"
-          },
-          "attemptCount": {
-            "type": "integer"
-          },
-          "lastAttemptAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "ISO 8601"
-          },
-          "daysSinceReview": {
-            "type": "integer"
-          },
-          "retention": {
-            "type": "number",
-            "description": "Probability the concept is still recallable now, 0-1. Exponential decay since the last attempt, with a strength that grows with how well it was known"
-          },
-          "level": {
-            "type": "string",
-            "enum": [
-              "high",
-              "medium",
-              "low"
-            ],
-            "description": "retention < 0.5 is high, < 0.75 is medium, otherwise low"
-          }
-        },
-        "required": [
-          "conceptId",
-          "concept",
-          "subjectId",
-          "subject",
-          "categories",
-          "mastery",
-          "attemptCount",
-          "lastAttemptAt",
-          "daysSinceReview",
-          "retention",
-          "level"
-        ]
-      },
-      "SpeedComparison": {
-        "type": "object",
-        "properties": {
-          "subjectId": {
-            "type": "integer"
-          },
-          "subject": {
-            "type": "string"
-          },
-          "categories": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Every category the subject belongs to, name-sorted. Subject names are not unique -- two exams can both have a 數學 -- so the category is what tells them apart. Empty for a subject filed under no category"
-          },
-          "userMedianMs": {
-            "type": "integer"
-          },
-          "platformMedianMs": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "description": "null until the subject has enough samples platform-wide"
-          },
-          "deltaMs": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "description": "userMedianMs - platformMedianMs, or null whenever the comparison would be unsound: no platform median yet, or fewer than five timed answers of the caller own"
-          },
-          "accuracy": {
-            "type": "number",
-            "description": "0-100. Reported beside speed, because fast is only good news if the answers were right"
-          },
-          "sampleCount": {
-            "type": "integer",
-            "description": "Timed answers the median was taken over"
-          }
-        },
-        "required": [
-          "subjectId",
-          "subject",
-          "categories",
-          "userMedianMs",
-          "platformMedianMs",
-          "deltaMs",
-          "accuracy",
-          "sampleCount"
         ]
       },
       "AdminQuestionRow": {
@@ -2177,65 +2236,6 @@
           "betaLocked",
           "owned",
           "level"
-        ]
-      },
-      "Guardian": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "integer"
-          },
-          "guardianId": {
-            "type": "integer"
-          },
-          "code": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "level": {
-            "type": "integer"
-          },
-          "xp": {
-            "type": "integer"
-          },
-          "nextLevelXp": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "description": "XP this guardian still needs for its next level, or null at the maximum"
-          },
-          "category": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "properties": {
-              "id": {
-                "type": "integer"
-              },
-              "name": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "name"
-            ],
-            "description": "The public-interest category this species supports, or null for one tied to none"
-          }
-        },
-        "required": [
-          "id",
-          "guardianId",
-          "code",
-          "name",
-          "level",
-          "xp",
-          "nextLevelXp",
-          "category"
         ]
       },
       "Donation": {
@@ -5964,6 +5964,286 @@
             "description": "Empty or over-long name"
           }
         }
+      }
+    },
+    "/api/user/{id}/analysis": {
+      "get": {
+        "operationId": "getApiUserByIdAnalysis",
+        "summary": "One user's whole learning record (admin)",
+        "description": "The admin view of what the user themselves sees across /analysis: current mastery, totals and activity, plus the three subscriber-only sections (mastery curve, forgetting risk, answer speed). requireAdmin, and deliberately not mounted under /api/analysis/* -- that prefix is behind requireSubscription, which an admin would fail, and an entitlement check the handler could forget is exactly what prefix gates exist to prevent. The subscriber-only sections are reported whatever the user has bought: this is support and moderation, not a feature the user is being given.",
+        "tags": [
+          "user",
+          "admin",
+          "analysis"
+        ],
+        "responses": {
+          "200": {
+            "description": "The user, their stats, their history and the three analysis sections",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "user": {
+                      "$ref": "#/components/schemas/User"
+                    },
+                    "stats": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "category": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "integer"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name"
+                              ]
+                            }
+                          },
+                          "conceptGroup": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "integer"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "mastery": {
+                                  "type": "number",
+                                  "description": "Question-weighted mean mastery across the group, 0 when untouched"
+                                },
+                                "numberOfQuestions": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name",
+                                "mastery",
+                                "numberOfQuestions"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "category",
+                          "conceptGroup"
+                        ]
+                      }
+                    },
+                    "history": {
+                      "type": "object",
+                      "properties": {
+                        "totalAttempts": {
+                          "type": "integer"
+                        },
+                        "overallAccuracy": {
+                          "type": "number",
+                          "description": "Percentage, 0 when nothing has been attempted"
+                        },
+                        "streakDays": {
+                          "type": "integer",
+                          "description": "Consecutive days up to today or yesterday; missing a day resets it"
+                        },
+                        "activityMap": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "date": {
+                                "type": "string",
+                                "description": "YYYY-MM-DD"
+                              },
+                              "count": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "date",
+                              "count"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "totalAttempts",
+                        "overallAccuracy",
+                        "streakDays",
+                        "activityMap"
+                      ]
+                    },
+                    "overview": {
+                      "type": "object",
+                      "properties": {
+                        "progress": {
+                          "type": "object",
+                          "properties": {
+                            "overall": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/DailyMastery"
+                              },
+                              "description": "Every subject weighted by its question count, carried forward over days with no practice"
+                            },
+                            "subjects": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "subjectId": {
+                                    "type": "integer"
+                                  },
+                                  "subjectName": {
+                                    "type": "string"
+                                  },
+                                  "dailyStats": {
+                                    "type": "array",
+                                    "items": {
+                                      "$ref": "#/components/schemas/DailyMastery"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "subjectId",
+                                  "subjectName",
+                                  "dailyStats"
+                                ]
+                              }
+                            }
+                          },
+                          "required": [
+                            "overall",
+                            "subjects"
+                          ]
+                        },
+                        "forgettingRisk": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/ForgettingRiskItem"
+                          },
+                          "description": "Most urgent first -- lowest retention, not oldest"
+                        },
+                        "speed": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/SpeedComparison"
+                          },
+                          "description": "By subject name"
+                        }
+                      },
+                      "required": [
+                        "progress",
+                        "forgettingRisk",
+                        "speed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "user",
+                    "stats",
+                    "history",
+                    "overview"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A day range beyond 365, or a riskLimit beyond 100"
+          },
+          "403": {
+            "description": "Not an admin"
+          },
+          "404": {
+            "description": "No such user"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
+      }
+    },
+    "/api/user/{id}/guardian": {
+      "get": {
+        "operationId": "getApiUserByIdGuardian",
+        "summary": "One user's guardians (admin)",
+        "description": "Every guardian the user owns, with its level and XP -- the same rows and the same shape GET /api/guardian answers the owner with, from the same loader, through requireAdmin instead of requireUser.",
+        "tags": [
+          "user",
+          "admin",
+          "guardian"
+        ],
+        "responses": {
+          "200": {
+            "description": "The user and their guardians",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "user": {
+                      "$ref": "#/components/schemas/User"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Guardian"
+                      }
+                    }
+                  },
+                  "required": [
+                    "user",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin"
+          },
+          "404": {
+            "description": "No such user"
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ]
       }
     },
     "/api/user/{id}": {
