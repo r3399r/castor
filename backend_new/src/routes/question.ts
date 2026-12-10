@@ -24,6 +24,7 @@ import {
 } from 'src/db/schema';
 import { enableFacebookEventBridge } from 'src/lib/facebookEventBridge';
 import { generateJsonFromImages } from 'src/lib/genai';
+import { MASTERY_PRIOR } from 'src/lib/mastery';
 import { uploadToS3 } from 'src/lib/s3';
 import { DEFAULT_LIMIT, genPagination, MAX_LIMIT, paginationSchema } from 'src/lib/paginator';
 import {
@@ -1746,7 +1747,29 @@ export const question = new Hono<UserEnv>()
         .where(
           and(eq(userConceptStatTable.userId, user.id), inArray(userConceptStatTable.conceptId, conceptIdsList))
         );
-      const masteryByConcept = new Map(masteryRows.map((r) => [r.conceptId, r.mastery ?? 0]));
+      // MASTERY_PRIOR, not 0, for a concept with no row (or a row whose
+      // mastery column is NULL): the prior *is* what the model believes
+      // about an unpractised concept, and reading 0 here contradicted
+      // the writer -- answering the first question wrong stores ~1.67,
+      // so a wrong answer would have moved the sampling window *up*,
+      // from 0 to 1.67. See src/lib/mastery.ts.
+      //
+      // MASTERY_PRIOR is a starting point, not a floor: shrinkage pulls
+      // toward it only while the evidence is thin, so a user who keeps
+      // getting a concept wrong falls straight through it (10/(n+5) --
+      // 1.0 by the 5th attempt, 0.4 by the 20th, no lower bound). The
+      // old formula was the one with a floor; its 0.2 * exposure term
+      // propped an all-wrong user up at 2.0 from n=20 on and only ever
+      // rose. The two cross at n ~ 4-5.
+      //
+      // What does change, decided 2026-12-10: a new user's window opens
+      // at 2.0, so their first questions come from `adjusted_difficulty
+      // <= 2` descending instead of from the ascending branch starting
+      // at difficulty 1. Entry questions move from "the easiest in the
+      // bank" to "around difficulty 2", which is what PRIOR = 2 means.
+      // The easiest questions stay reachable -- by users who have shown
+      // they need them rather than by every newcomer.
+      const masteryByConcept = new Map(masteryRows.map((r) => [r.conceptId, r.mastery ?? MASTERY_PRIOR]));
       // The filters that apply to a candidate row, shared by the pool
       // count here and the two candidate queries below so the share and
       // the LIMIT can never be computed over different sets.
@@ -1850,7 +1873,7 @@ export const question = new Hono<UserEnv>()
       // doesn't support. What each one costs no longer depends on the
       // size of the bank, only on its own LIMIT.
       for (const [conceptId, poolSize] of poolSizeByConcept) {
-        const mastery = masteryByConcept.get(conceptId) ?? 0;
+        const mastery = masteryByConcept.get(conceptId) ?? MASTERY_PRIOR;
         // This concept's share of the filtered candidate pool, scaled by
         // baseCandidateTake. (The legacy version's equivalent line was
         // `baseCandidateTake * (conceptIds.get(conceptId) ?? 1 /
