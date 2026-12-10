@@ -23,6 +23,8 @@ import {
   formatPlanPrice,
   formatTaiwanDate,
   getSubscriptionPlan,
+  isDayPassPlanCode,
+  planName,
   subscriptionPlans,
   type DayPassPaymentMethod,
   type SubscriptionPlanCode,
@@ -120,11 +122,13 @@ const faqsFor = (bonusPercent: number | null): [string, string][] => [
 
 function CurrentSubscriptionSummary({ view }: { view: SubscriptionView }) {
   if (view.kind === 'active') {
-    const plan = getSubscriptionPlan(view.planCode)
     return (
       <div className={styles.currentSummary}>
         <Badge tone="complete">訂閱中</Badge>
-        <strong>目前使用：{plan?.name ?? view.planCode}</strong>
+        {/* planName, not getSubscriptionPlan: a code that is not for sale
+            still has a name (`grant` is 「贈送訂閱」), and this line read
+            「目前使用：grant」 to anyone holding one. */}
+        <strong>目前使用：{planName(view.planCode) ?? view.planCode}</strong>
         {/* nextChargeAt, never entitlementEndsAt: the latter carries the
             renewal grace, so it is three days past any charge. */}
         <span>
@@ -135,12 +139,39 @@ function CurrentSubscriptionSummary({ view }: { view: SubscriptionView }) {
       </div>
     )
   }
+  /**
+   * Paid access with nothing renewing it -- a day pass, or a period
+   * granted from /admin/user.
+   *
+   * This returned null until 2026-12-11, which left the page looking
+   * like a free member's: no summary at all, and the day-pass cards
+   * buyable, because planOffer allows a pass for anything that is not
+   * `active`. A granted user could therefore pay for days they were
+   * already being given. The passes stay on offer on purpose -- stacking
+   * days is a normal thing to want, and `extendSubscriptionByDays`
+   * queues them after the furthest-out end, so nothing is lost -- but
+   * the decision has to be an informed one, which needs this block.
+   */
+  if (view.kind === 'unmanaged') {
+    const pass = isDayPassPlanCode(view.planCode)
+    return (
+      <div className={styles.currentSummary}>
+        <Badge tone="complete">使用中</Badge>
+        <strong>目前使用：{planName(view.planCode) ?? view.planCode}</strong>
+        <span>
+          {pass ? '一次付費，不會自動續訂。' : '目前權益不會自動續訂。'}
+          可使用至 {formatTaiwanDate(view.entitlementEndsAt)}，到期後恢復免費會員。
+          加購的天數會接在這個日期之後，不會損失。
+        </span>
+      </div>
+    )
+  }
+
   if (view.kind === 'cancelled') {
-    const plan = getSubscriptionPlan(view.planCode)
     return (
       <div className={styles.currentSummary}>
         <Badge tone="neutral">已取消續訂</Badge>
-        <strong>目前使用：{plan?.name ?? view.planCode}</strong>
+        <strong>目前使用：{planName(view.planCode) ?? view.planCode}</strong>
         <span>可使用至 {formatTaiwanDate(view.entitlementEndsAt)}，不會再自動扣款。</span>
       </div>
     )

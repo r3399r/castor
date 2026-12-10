@@ -7,6 +7,7 @@ import {
   getSubscriptionPlan,
   isDayPassPlanCode,
   planDisplayLabel,
+  planName,
   planOffer,
   subscriptionPlans,
 } from './subscription'
@@ -105,6 +106,16 @@ describe('planDisplayLabel', () => {
     // An amount cannot arrive for it -- the code is not in /info/plans --
     // but if one did, it is still not a price for this.
     expect(planDisplayLabel('grant', 179)).toBe('贈送訂閱')
+  })
+
+  it('gives a name with no price for the not-for-sale codes', () => {
+    // `/subscription`'s current summary has no amounts and never printed
+    // a price on that line, so it needs the name alone. It read
+    // 「目前使用：grant」 until planName existed.
+    expect(planName('grant')).toBe('贈送訂閱')
+    expect(planName('monthly')).toBe('月繳訂閱')
+    expect(planName('annual')).toBeUndefined()
+    expect(planName(null)).toBeUndefined()
   })
 
   it('falls back to the code itself for a plan neither list knows', () => {

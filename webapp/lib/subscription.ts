@@ -109,6 +109,20 @@ const notForSalePlanNames: Record<string, string> = {
  * gets its name alone, and an unknown code falls back to itself so the
  * line says *something* rather than disappearing.
  */
+/**
+ * The display name for a stored plan code, with no price attached.
+ *
+ * For the places that show a name on its own -- `/subscription`'s current
+ * summary has no amounts loaded and never printed a price there. Returns
+ * undefined for a code neither list knows, so the caller decides what to
+ * do with it; `planDisplayLabel` is the version that always answers.
+ */
+export function planName(code: string | null | undefined): string | undefined {
+  const plan = getSubscriptionPlan(code)
+  if (plan) return plan.name
+  return code ? notForSalePlanNames[code] : undefined
+}
+
 export function planDisplayLabel(
   code: string | null | undefined,
   amount: number | null | undefined
@@ -116,7 +130,7 @@ export function planDisplayLabel(
   const plan = getSubscriptionPlan(code)
   if (plan) return `${plan.name} · ${formatPlanPrice(plan, amount)}`
 
-  const name = code ? notForSalePlanNames[code] : undefined
+  const name = planName(code)
   // No price, and no `／月` either: a granted period has no unit to be
   // quoted in, and printing an empty one reads as a missing number.
   if (name) return name
