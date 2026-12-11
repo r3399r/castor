@@ -28,6 +28,7 @@ import {
   cancelOrdersSupersededByDayPass,
   expireUnpaidPurchases,
 } from 'src/lib/paymentSweep';
+import { GRANT_PLAN_CODE } from 'src/lib/subscription';
 
 const FIXTURE_UID = 'daypass-fixture-uid';
 
@@ -729,6 +730,52 @@ it('sends the browser back by GET only, never by a POST we cannot answer', async
       const [agreementPeriod] = await subscriptionsOf(userId);
       expect(agreementPeriod.plan).toBe('monthly');
       expect(agreementPeriod.currentPeriodStart).toEqual(passEnd);
+    });
+
+    it('does not eat the granted days when an agreement starts after a hand grant', async () => {
+      // The same arithmetic as the test above, for the other period with
+      // no grace in it. A hand grant stores an end exactly `days` out
+      // (setSubscription), so subtracting the renewal grace from it would
+      // start the agreement three days before the grant runs out.
+      //
+      // It is the reason GRANT_PLAN_CODE is absent from PLANS rather than
+      // being a recurring entry: storedEndIncludesGrace asks the catalog
+      // for the kind, and while a grant was stored as `monthly` the
+      // answer was yes and these three days went missing.
+      const userId = await seedUser();
+      const now = new Date();
+      const grantEnd = new Date(now.getTime() + 30 * DAY_MS);
+      await getDb().insert(userSubscriptionTable).values({
+        userId,
+        plan: GRANT_PLAN_CODE,
+        status: 'active',
+        currentPeriodStart: now,
+        currentPeriodEnd: grantEnd,
+        // NULL, as a hand grant writes it -- the column is what tells a
+        // granted period from a paid one.
+        createdAt: now,
+      });
+
+      await seedOrder(userId);
+      const res = await postWebhook(
+        '/api/webhook/ecpay/period',
+        notification({
+          MerchantID: '3002607',
+          MerchantTradeNo: 'CSREC1',
+          RtnCode: '1',
+          RtnMsg: '成功',
+          Amount: '179',
+          gwsr: '90000002',
+          process_date: '2024/04/12 15:30:23',
+          auth_code: '777777',
+          TotalSuccessTimes: '1',
+        })
+      );
+      expect(res.status).toBe(200);
+
+      const [agreementPeriod] = await subscriptionsOf(userId);
+      expect(agreementPeriod.plan).toBe('monthly');
+      expect(agreementPeriod.currentPeriodStart).toEqual(grantEnd);
     });
   });
 

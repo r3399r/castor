@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { nextChargeAt } from 'src/lib/subscription';
+import { GRANT_PLAN_CODE, nextChargeAt } from 'src/lib/subscription';
 import {
+  PLANS,
   RENEWAL_GRACE_MS,
+  findDayPassPlan,
+  findPlan,
   findRecurringPlan,
   nominalPeriodEnd,
 } from 'src/lib/subscriptionPlan';
@@ -57,5 +60,46 @@ describe('nextChargeAt', () => {
     // it, but a date is read as a promise and guessing at one for a
     // plan we no longer define is worse than saying nothing.
     expect(nextChargeAt('annual', storedEnd)).toBeNull();
+  });
+
+  it('is null for a hand grant, which nothing is scheduled to charge', () => {
+    expect(nextChargeAt(GRANT_PLAN_CODE, storedEnd)).toBeNull();
+  });
+});
+
+/**
+ * The grant plan code, and the properties it has by being outside the
+ * sale catalog rather than by anything asserting them.
+ *
+ * All four fall out of one fact -- `findPlan` does not know it -- which
+ * is why the first assertion here is the load-bearing one: adding a
+ * `grant` entry to PLANS to give it a name or a price would quietly
+ * reverse the other three. The name it does need is the webapp's, in
+ * `notForSalePlanNames`.
+ */
+describe('GRANT_PLAN_CODE', () => {
+  it('is not in the sale catalog', () => {
+    expect(findPlan(GRANT_PLAN_CODE)).toBeUndefined();
+  });
+
+  it('is neither a recurring plan nor a day pass', () => {
+    // So no webhook can hang a payment_order off it, and no checkout can
+    // sell days under it.
+    expect(findRecurringPlan(GRANT_PLAN_CODE)).toBeUndefined();
+    expect(findDayPassPlan(GRANT_PLAN_CODE)).toBeUndefined();
+  });
+
+  it('carries no renewal grace, so a period chained onto it loses no days', () => {
+    // nextChargeAt is the observable side of storedEndIncludesGrace,
+    // which is private and is what both chaining sites consult. While a
+    // grant was stored as `monthly` this answered with a date, and the
+    // next period started three days before the grant ran out.
+    expect(nextChargeAt(GRANT_PLAN_CODE, new Date('2026-12-02T00:00:00.000Z'))).toBeNull();
+  });
+
+  it('is not one of the codes a plan picker can select', () => {
+    // The sale page maps over PLANS, so a code in there is a card with a
+    // buy button. This one must never become one.
+    expect(PLANS.map((plan) => plan.code)).not.toContain(GRANT_PLAN_CODE);
   });
 });

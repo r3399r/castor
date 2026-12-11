@@ -22,6 +22,7 @@ import {
   userTable,
   userWrongQuestionTable,
 } from 'src/db/schema';
+import { computeMastery, RECENT_DECAY_DAYS } from 'src/lib/mastery';
 import { DEFAULT_LIMIT, genPagination, MAX_LIMIT, paginationSchema } from 'src/lib/paginator';
 import { conceptIdsForReply } from 'src/lib/questionConcept';
 import { buildQuestionDtos, parseIdList, questionDetailSchema } from 'src/routes/question';
@@ -214,15 +215,24 @@ const isTooFastForPoints = (durationP5Ms: number | null, durationMs: number | un
   return durationMs < threshold;
 };
 
-// Concept mastery is an exponentially-decayed blend of three signals:
-// accuracy (lifetime), recent performance (decayed toward recent
-// attempts), and exposure (how many attempts have accumulated at all,
-// saturating at 20). Must run sequentially per concept -- if the same
-// concept is touched twice in one batch (two questions on the same
-// concept answered together), the second update needs to see the
-// first's effect, not race it. Returns the newly computed mastery so
-// the points calculation's in-memory mastery snapshot (masteryByConcept
-// in the POST handler below) can stay consistent within one batch too.
+// This is the only writer of user_concept_stat.mastery. It folds one
+// answer into the four running sums the row carries and hands them to
+// computeMastery -- the formula itself lives in src/lib/mastery.ts, with
+// the reasoning for its shape and its two constants.
+//
+// Must run sequentially per concept -- if the same concept is touched
+// twice in one batch (two questions on the same concept answered
+// together), the second update needs to see the first's effect, not race
+// it. Returns the newly computed mastery so the points calculation's
+// in-memory mastery snapshot (masteryByConcept in the POST handler
+// below) can stay consistent within one batch too.
+//
+// One code path for both the first answer and the thousandth: a missing
+// row is read as zeroed sums, so a first attempt is just n = 1. It was
+// two branches with two copies of the formula until 2026-12-10, which
+// is how the insert side came to be written `0.5 * score + 0.3 * score`
+// -- correct only because accuracy and recentPerformance coincide on a
+// first attempt, and a trap for anyone editing one branch.
 const upsertConceptStat = async (db: Db, userId: number, conceptId: number, score: number): Promise<number> => {
   const [existing] = await db
     .select()
@@ -230,45 +240,45 @@ const upsertConceptStat = async (db: Db, userId: number, conceptId: number, scor
     .where(and(eq(userConceptStatTable.userId, userId), eq(userConceptStatTable.conceptId, conceptId)));
   const now = new Date();
 
-  if (existing) {
-    const deltaDays = existing.lastAttemptAt
-      ? Math.floor((now.getTime() - existing.lastAttemptAt.getTime()) / (24 * 60 * 60 * 1000))
-      : 0;
-    const decayFactor = Math.exp(-deltaDays / 7);
+  // Whole days, so two answers on the same day never decay each other
+  // (deltaDays 0 -> decayFactor 1).
+  const deltaDays = existing?.lastAttemptAt
+    ? Math.floor((now.getTime() - existing.lastAttemptAt.getTime()) / (24 * 60 * 60 * 1000))
+    : 0;
+  const decayFactor = Math.exp(-deltaDays / RECENT_DECAY_DAYS);
 
-    const attemptCount = existing.attemptCount + 1;
-    const scoringTotal = existing.scoringTotal + score;
-    const weightedSum = existing.weightedSum * decayFactor + score;
-    const decaySum = existing.decaySum * decayFactor + 1;
+  const attemptCount = (existing?.attemptCount ?? 0) + 1;
+  const scoringTotal = (existing?.scoringTotal ?? 0) + score;
+  const weightedSum = (existing?.weightedSum ?? 0) * decayFactor + score;
+  const decaySum = (existing?.decaySum ?? 0) * decayFactor + 1;
 
-    const accuracy = scoringTotal / attemptCount;
-    const recentPerformance = weightedSum / decaySum;
-    const exposure = attemptCount >= 20 ? 10 : (10 * Math.log10(attemptCount + 1)) / Math.log10(21);
-    const mastery = 0.5 * accuracy + 0.3 * recentPerformance + 0.2 * exposure;
+  const mastery = computeMastery({
+    accuracy: scoringTotal / attemptCount,
+    weightedSum,
+    decaySum,
+    attemptCount,
+  });
 
+  if (existing)
     await db
       .update(userConceptStatTable)
       .set({ attemptCount, scoringTotal, lastAttemptAt: now, weightedSum, decaySum, mastery, updatedAt: now })
       .where(eq(userConceptStatTable.id, existing.id));
-    return mastery;
-  } else {
-    const exposure = (10 * Math.log10(2)) / Math.log10(21);
-    const mastery = 0.5 * score + 0.3 * score + 0.2 * exposure;
-
+  else
     await db.insert(userConceptStatTable).values({
       userId,
       conceptId,
-      attemptCount: 1,
-      scoringTotal: score,
+      attemptCount,
+      scoringTotal,
       lastAttemptAt: now,
-      weightedSum: score,
-      decaySum: 1,
+      weightedSum,
+      decaySum,
       mastery,
       createdAt: now,
       updatedAt: now,
     });
-    return mastery;
-  }
+
+  return mastery;
 };
 
 // Daily rollup per (user, subject): weightedMastery is recomputed fresh

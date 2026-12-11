@@ -16,7 +16,13 @@ const ADMIN_FUNCTIONS = [
   { label: '公益組織管理', description: '新增、編輯、停用 LV5 捐款可選的公益組織', href: '/admin/charity-organization' },
   { label: '撥款管理', description: '建立撥款批次、上傳匯款證明、公開捐款紀錄', href: '/admin/donation-batch' },
   { label: '問題回報', description: '審閱使用者回報的題目問題，標記處理狀態', href: '/admin/question-report' },
-  { label: '使用者管理', description: '檢視使用者列表', href: '/admin/user' },
+  {
+    label: '使用者管理',
+    // The two per-user views are not entries of their own: each needs a
+    // user id, so they are reached from a row in the list.
+    description: '檢視使用者列表、個別使用者的學習分析與精靈養成狀態',
+    href: '/admin/user',
+  },
 ]
 
 export default function AdminPage() {

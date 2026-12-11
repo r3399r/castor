@@ -73,6 +73,11 @@ export type PointTransaction = components['schemas']['PointTransaction']
 export type ReplyGroup = components['schemas']['ReplyGroup']
 export type SpeedComparison = components['schemas']['SpeedComparison']
 export type SubscriptionStatus = components['schemas']['SubscriptionStatus']
+/**
+ * A user row as the API reports it -- no subscription, which the admin
+ * listing adds (see `AdminUser`) and the sync response adds differently.
+ */
+export type User = components['schemas']['User']
 export type WrongQuestionEntry = components['schemas']['WrongQuestionEntry']
 
 /** One top-level question and the sub-questions of it that went wrong. */
@@ -195,6 +200,13 @@ export type GetUserListResponse = Ok<'getApiUser'>
 /** One row of the admin user table: `User` plus that user's billing state. */
 export type AdminUser = GetUserListResponse['data'][number]
 export type GetUserHistoryResponse = Ok<'getApiUserHistory'>
+/**
+ * The two admin per-user views, each carrying the `User` row as well as
+ * the record asked for -- both pages are reached by link (`?id=`), so the
+ * id is all the client starts with.
+ */
+export type GetUserAnalysisResponse = Ok<'getApiUserByIdAnalysis'>
+export type GetUserGuardianResponse = Ok<'getApiUserByIdGuardian'>
 export type GetUserMeResponse = Ok<'getApiUserMe'>
 export type PutUserMeResponse = Ok<'putApiUserMe'>
 export type GetUserStatsResponse = Ok<'getApiUserStats'>

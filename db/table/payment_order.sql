@@ -17,10 +17,12 @@
 CREATE TABLE IF NOT EXISTS castor.payment_order (
     id INT UNSIGNED AUTO_INCREMENT,
     user_id INT UNSIGNED NOT NULL,
-    -- Always `monthly` now: this table is only for recurring
-    -- agreements, and `annual` was retired on 2026-11-10. A fixed number
-    -- of days is bought through payment_purchase instead, which is not
-    -- an agreement and has nothing to charge later.
+    -- Always `monthly`: this table is only for recurring agreements, and
+    -- `monthly` is the only one on sale (`annual` was retired on
+    -- 2026-11-10). A fixed number of days is bought through
+    -- payment_purchase instead, which is not an agreement and has nothing
+    -- to charge later; `grant` never reaches this table at all, since
+    -- findRecurringPlan does not know it.
     plan VARCHAR(32) NOT NULL,
     provider VARCHAR(32) NOT NULL DEFAULT 'ecpay',
 

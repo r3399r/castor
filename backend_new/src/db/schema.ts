@@ -338,6 +338,12 @@ export const replyTable = mysqlTable('reply', {
 // columns (attemptCount/scoringTotal/weightedSum/decaySum) are
 // maintained by whatever grades replies elsewhere -- adaptive selection
 // only ever reads mastery off this table, never writes it.
+//
+// `mastery` is a pure function of those four columns (src/lib/mastery.ts
+// -- measured skill shrunk toward a prior by n / (n + K)), which is what
+// makes a formula change recomputable in place rather than needing the
+// replies replayed -- src/lib/mastery.ts carries the UPDATE that does
+// it, under "Recomputing stored rows".
 export const userConceptStatTable = mysqlTable('user_concept_stat', {
   id: int('id', { unsigned: true }).autoincrement().primaryKey(),
   userId: int('user_id', { unsigned: true })

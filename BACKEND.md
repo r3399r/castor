@@ -278,7 +278,7 @@ src/routes/*.ts 的 zod schema + describeRoute
 | 入口 | 觸發 | 備註 |
 | --- | --- | --- |
 | `src/lambda/api.ts` | API Gateway `ANY /{proxy+}` | `handle(app)`，256 MB／30 s |
-| `src/lambda/facebook.ts` | EventBridge `cron(*/3 * * * ? *)`，但規則**以 `State: DISABLED` 建立**：跑空了自己 `events:DisableRule`，`POST /api/question` 和每一次題目編輯再 `events:EnableRule` 把它叫起來 | Puppeteer + Chromium layer，1024 MB／60 s。`@sparticuz/chromium` 是 `--external` |
+| `src/lambda/facebook.ts` | EventBridge `cron(*/2 * * * ? *)`，但規則**以 `State: DISABLED` 建立**：跑空了自己 `events:DisableRule`，`POST /api/question` 和每一次題目編輯再 `events:EnableRule` 把它叫起來 | Puppeteer + Chromium layer，1024 MB／60 s。`@sparticuz/chromium` 是 `--external` |
 | `src/lambda/housekeep.ts` | EventBridge `cron(5 20 * * ? *)` | 三個獨立包裝的任務：資料清理、過期未付購買、被日票取代的訂單 |
 | `src/lambda/questionStat.ts` | EventBridge `cron(0 19 * * ? *)` | 重算題目／科目／全域作答時間統計 |
 

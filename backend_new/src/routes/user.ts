@@ -26,6 +26,16 @@ import { verifyIdTokenFull } from 'src/lib/firebaseAdmin';
 import { requireAdmin } from 'src/middleware/adminAuth';
 import { requireUser, UserEnv } from 'src/middleware/requireUser';
 import { BadRequestError, NotFoundError, UnauthorizedError } from 'src/model/error';
+// The two per-user read surfaces the admin pages reuse, imported rather
+// than reimplemented -- same precedent as buildQuestionDtos, which
+// reply.ts, wrongQuestion.ts and questionReport.ts all import from
+// question.ts. Neither module imports this one, so there is no cycle.
+import {
+  getAnalysisOverviewResponseSchema,
+  loadAnalysisOverview,
+  overviewQuerySchema,
+} from 'src/routes/analysis';
+import { guardianSchema, loadUserGuardians } from 'src/routes/guardian';
 import { subscriptionStatusSchema } from 'src/routes/subscription';
 
 const USER_SORT_COLUMNS = {
@@ -63,8 +73,17 @@ export const userPointsBodySchema = z.object({
 
 export const userSubscriptionBodySchema = z.object({
   active: z.boolean(),
+  /**
+   * Omitted by every caller there is, and meant to stay that way: the
+   * default is GRANT_PLAN_CODE, which is the honest code for a period
+   * nobody paid for. Passing a code that *is* for sale stores a period
+   * claiming a plan with a price behind it -- which is what this route
+   * did until 2026-12-11, when the default was `monthly`.
+   */
   plan: z.string().min(1).max(32).optional(),
-  // Length of the granted period. Ignored when active is false.
+  // Length of the granted period, in days. Ignored when active is false,
+  // and ignored when the user already holds a period that has not
+  // lapsed -- granting is idempotent, so it cannot lengthen one.
   days: z.number().int().positive().max(3650).optional(),
 });
 
@@ -188,6 +207,41 @@ export const getUserHistoryResponseSchema = z.object({
   activityMap: z.array(z.object({ date: z.string().describe('YYYY-MM-DD'), count: z.number().int() })),
 });
 
+/**
+ * One user's whole learning record, as the admin per-user page reads it.
+ *
+ * Three sections that are already described elsewhere, composed rather
+ * than restated: `stats` and `history` are what the user's own
+ * /user/stats and /user/history answer, and `overview` is
+ * GET /api/analysis/overview. Referencing those schemas is what keeps
+ * this endpoint from becoming a fourth description that drifts -- a field
+ * added to any of them appears here with no edit.
+ *
+ * `user` comes with it because the page is reached by link (`?id=`), so
+ * the id is all the client has: without it the page cannot name whose
+ * record it is showing, and would need a second request to GET /user/:id
+ * to do so.
+ */
+export const getUserAnalysisResponseSchema = z.object({
+  user: userSchema,
+  stats: getUserStatsResponseSchema,
+  history: getUserHistoryResponseSchema,
+  overview: getAnalysisOverviewResponseSchema,
+});
+
+/**
+ * One user's guardians, as the admin per-user page reads them.
+ *
+ * `data` is the same Guardian shape GET /api/guardian answers with, from
+ * the same loader. The balance is not repeated as a sibling field the way
+ * it is there -- `user.totalPoints` already carries it, and a second copy
+ * would be one the two could disagree about.
+ */
+export const getUserGuardianResponseSchema = z.object({
+  user: userSchema,
+  data: z.array(guardianSchema),
+});
+
 export const putUserSubscriptionResponseSchema = subscriptionBillingSchema;
 
 export const putUserPointsResponseSchema = z.object({
@@ -256,7 +310,7 @@ const historyDoc = describeRoute({
 const putSubscriptionDoc = describeRoute({
   summary: "Grant or revoke a user's subscription (admin)",
   description:
-    'Exists because a granted subscription has no payment behind it: without this the only way to exercise anything behind the paywall is to write to the database by hand. Idempotent in both directions.',
+    "Exists because a granted subscription has no payment behind it: without this the only way to exercise anything behind the paywall is to write to the database by hand. Idempotent in both directions -- which also means granting cannot lengthen a period that has not lapsed, so `days` is ignored for a user who is already covered, and the `expiresAt` that comes back is the period they already had. The period is stored under the `grant` plan code, which is not in the sale catalog: it has no price, checkout refuses it, and nothing chains a renewal grace onto it.",
   tags: ['user', 'admin'],
   responses: {
     200: {
@@ -317,6 +371,37 @@ const getByIdDoc = describeRoute({
   },
 });
 
+const getAnalysisDoc = describeRoute({
+  summary: "One user's whole learning record (admin)",
+  description:
+    'The admin view of what the user themselves sees across /analysis: current mastery, totals and activity, plus the three subscriber-only sections (mastery curve, forgetting risk, answer speed). requireAdmin, and deliberately not mounted under /api/analysis/* -- that prefix is behind requireSubscription, which an admin would fail, and an entitlement check the handler could forget is exactly what prefix gates exist to prevent. The subscriber-only sections are reported whatever the user has bought: this is support and moderation, not a feature the user is being given.',
+  tags: ['user', 'admin', 'analysis'],
+  responses: {
+    200: {
+      description: 'The user, their stats, their history and the three analysis sections',
+      content: { 'application/json': { schema: resolver(getUserAnalysisResponseSchema) } },
+    },
+    400: { description: 'A day range beyond 365, or a riskLimit beyond 100' },
+    403: { description: 'Not an admin' },
+    404: { description: 'No such user' },
+  },
+});
+
+const getGuardianDoc = describeRoute({
+  summary: "One user's guardians (admin)",
+  description:
+    "Every guardian the user owns, with its level and XP -- the same rows and the same shape GET /api/guardian answers the owner with, from the same loader, through requireAdmin instead of requireUser.",
+  tags: ['user', 'admin', 'guardian'],
+  responses: {
+    200: {
+      description: 'The user and their guardians',
+      content: { 'application/json': { schema: resolver(getUserGuardianResponseSchema) } },
+    },
+    403: { description: 'Not an admin' },
+    404: { description: 'No such user' },
+  },
+});
+
 // A user's current streak, counted back from the most recent recorded
 // day -- zero unless that day is today or yesterday (missing a day
 // resets it), then +1 for every immediately-preceding consecutive day.
@@ -336,6 +421,169 @@ const computeStreak = (sortedDatesDesc: string[]): number => {
   }
 
   return streak;
+};
+
+type Db = UserEnv['Variables']['db'];
+
+/**
+ * Current mastery per concept group, grouped by subject, for one user.
+ *
+ * A subject appears once the user has a user_concept_stat row for any of
+ * its concepts -- and then every concept group in that subject is
+ * included, untouched ones at mastery 0, not just the ones attempted.
+ *
+ * Lifted out of the GET /stats handler so GET /:id/analysis can report
+ * the same thing for somebody else. It takes a userId, not the request
+ * context: the two callers resolve *whose* stats differently (the token's
+ * user row, versus a path parameter an admin supplied), and that is the
+ * only difference between them.
+ */
+const loadUserStats = async (
+  db: Db,
+  userId: number
+): Promise<z.infer<typeof getUserStatsResponseSchema>> => {
+  const stats = await db
+    .select({
+      conceptId: userConceptStatTable.conceptId,
+      mastery: userConceptStatTable.mastery,
+      subjectId: conceptGroupTable.subjectId,
+    })
+    .from(userConceptStatTable)
+    .innerJoin(conceptTable, eq(conceptTable.id, userConceptStatTable.conceptId))
+    .innerJoin(conceptGroupTable, eq(conceptGroupTable.id, conceptTable.conceptGroupId))
+    .where(eq(userConceptStatTable.userId, userId));
+  if (stats.length === 0) return [];
+
+  const masteryByConcept = new Map(stats.map((s) => [s.conceptId, s.mastery ?? 0]));
+  const subjectIds = [...new Set(stats.map((s) => s.subjectId))];
+
+  const [conceptGroups, subjects, categoryLinks] = await Promise.all([
+    db
+      .select({ id: conceptGroupTable.id, name: conceptGroupTable.name, subjectId: conceptGroupTable.subjectId })
+      .from(conceptGroupTable)
+      .where(inArray(conceptGroupTable.subjectId, subjectIds)),
+    db.select({ id: subjectTable.id, name: subjectTable.name }).from(subjectTable).where(inArray(subjectTable.id, subjectIds)),
+    db
+      .select({ subjectId: subjectCategoryTable.subjectId, id: categoryTable.id, name: categoryTable.name })
+      .from(subjectCategoryTable)
+      .innerJoin(categoryTable, eq(categoryTable.id, subjectCategoryTable.categoryId))
+      .where(inArray(subjectCategoryTable.subjectId, subjectIds)),
+  ]);
+  const concepts = await db
+    .select({ id: conceptTable.id, conceptGroupId: conceptTable.conceptGroupId, numberOfQuestions: conceptTable.numberOfQuestions })
+    .from(conceptTable)
+    .where(inArray(conceptTable.conceptGroupId, conceptGroups.map((g) => g.id)));
+
+  const conceptsByGroup = new Map<number, typeof concepts>();
+  for (const concept of concepts) {
+    const list = conceptsByGroup.get(concept.conceptGroupId) ?? [];
+    list.push(concept);
+    conceptsByGroup.set(concept.conceptGroupId, list);
+  }
+  const subjectNameById = new Map(subjects.map((s) => [s.id, s.name]));
+  const categoriesBySubject = new Map<number, { id: number; name: string }[]>();
+  for (const link of categoryLinks) {
+    const list = categoriesBySubject.get(link.subjectId) ?? [];
+    list.push({ id: link.id, name: link.name });
+    categoriesBySubject.set(link.subjectId, list);
+  }
+
+  const subjectMap = new Map<
+    number,
+    { id: number; name: string; category: { id: number; name: string }[]; conceptGroup: { id: number; name: string; mastery: number; numberOfQuestions: number }[] }
+  >();
+  for (const group of conceptGroups) {
+    let totalMastery = 0;
+    let totalCount = 0;
+    for (const concept of conceptsByGroup.get(group.id) ?? []) {
+      const mastery = masteryByConcept.get(concept.id) ?? 0;
+      totalMastery += mastery * concept.numberOfQuestions;
+      totalCount += concept.numberOfQuestions;
+    }
+
+    if (!subjectMap.has(group.subjectId))
+      subjectMap.set(group.subjectId, {
+        id: group.subjectId,
+        name: subjectNameById.get(group.subjectId) ?? '',
+        category: categoriesBySubject.get(group.subjectId) ?? [],
+        conceptGroup: [],
+      });
+    subjectMap.get(group.subjectId)!.conceptGroup.push({
+      id: group.id,
+      name: group.name,
+      mastery: totalCount > 0 ? totalMastery / totalCount : 0,
+      numberOfQuestions: totalCount,
+    });
+  }
+
+  return [...subjectMap.values()] satisfies z.infer<typeof getUserStatsResponseSchema>;
+};
+
+/**
+ * Totals, streak and the activity heatmap for one user, aggregated from
+ * the per-(user, subject, day) rollups POST /reply upserts.
+ *
+ * Lifted out of the GET /history handler for the same reason as
+ * loadUserStats above. The mastery-over-time series this once carried is
+ * subscriber-only and lives in loadAnalysisOverview instead.
+ */
+const loadUserHistory = async (
+  db: Db,
+  userId: number
+): Promise<z.infer<typeof getUserHistoryResponseSchema>> => {
+  const rows = await loadMasteryHistoryRows(db, userId);
+
+  if (rows.length === 0)
+    return { totalAttempts: 0, overallAccuracy: 0, streakDays: 0, activityMap: [] };
+
+  let totalAttempts = 0;
+  let totalCorrect = 0;
+  for (const row of rows) {
+    totalAttempts += row.dailyAttempts;
+    totalCorrect += row.dailyCorrect;
+  }
+
+  const dateSubjectMap = buildDateSubjectMap(rows);
+  const sortedDatesDesc = [...dateSubjectMap.keys()].sort().reverse();
+  const streakDays = computeStreak(sortedDatesDesc);
+
+  const activityMap = [...dateSubjectMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, subjectEntries]) => ({
+      date,
+      count: [...subjectEntries.values()].reduce((sum, e) => sum + e.attempts, 0),
+    }));
+
+  const overallAccuracy = totalAttempts > 0 ? (totalCorrect / totalAttempts / 10) * 100 : 0;
+
+  return {
+    totalAttempts,
+    overallAccuracy,
+    streakDays,
+    activityMap,
+  } satisfies z.infer<typeof getUserHistoryResponseSchema>;
+};
+
+/**
+ * The user a `:id` path parameter names, or a 404.
+ *
+ * Shared by the three admin per-user reads below, each of which reports
+ * the row as well as the thing it was asked for -- an admin arriving on
+ * one of those pages by link has the id and nothing else, and a page that
+ * cannot say whose data it is showing is worse than one extra query.
+ *
+ * A non-numeric id is a 404 rather than a 400: "no such user" is true of
+ * it, and these ids reach the API from a `?id=` query parameter a person
+ * can edit. Without the check the NaN reaches MySQL and answers 500.
+ */
+const findUserByParam = async (db: Db, raw: string) => {
+  const id = Number(raw);
+  if (!Number.isInteger(id)) throw new NotFoundError(`user ${raw} not found`);
+
+  const [found] = await db.select().from(userTable).where(eq(userTable.id, id));
+  if (found === undefined) throw new NotFoundError(`user ${raw} not found`);
+
+  return found;
 };
 
 // requireAdmin is applied per-route (not via an app.ts-level wildcard,
@@ -469,83 +717,8 @@ export const user = new Hono<UserEnv>()
   .get('/stats', requireUser, statsDoc, async (c) => {
     const user = c.get('user');
     console.log(`GET /api/user/stats userId=${user.id}`);
-    const db = c.get('db');
 
-    const stats = await db
-      .select({
-        conceptId: userConceptStatTable.conceptId,
-        mastery: userConceptStatTable.mastery,
-        subjectId: conceptGroupTable.subjectId,
-      })
-      .from(userConceptStatTable)
-      .innerJoin(conceptTable, eq(conceptTable.id, userConceptStatTable.conceptId))
-      .innerJoin(conceptGroupTable, eq(conceptGroupTable.id, conceptTable.conceptGroupId))
-      .where(eq(userConceptStatTable.userId, user.id));
-    if (stats.length === 0) return c.json([] satisfies z.infer<typeof getUserStatsResponseSchema>);
-
-    const masteryByConcept = new Map(stats.map((s) => [s.conceptId, s.mastery ?? 0]));
-    const subjectIds = [...new Set(stats.map((s) => s.subjectId))];
-
-    const [conceptGroups, subjects, categoryLinks] = await Promise.all([
-      db
-        .select({ id: conceptGroupTable.id, name: conceptGroupTable.name, subjectId: conceptGroupTable.subjectId })
-        .from(conceptGroupTable)
-        .where(inArray(conceptGroupTable.subjectId, subjectIds)),
-      db.select({ id: subjectTable.id, name: subjectTable.name }).from(subjectTable).where(inArray(subjectTable.id, subjectIds)),
-      db
-        .select({ subjectId: subjectCategoryTable.subjectId, id: categoryTable.id, name: categoryTable.name })
-        .from(subjectCategoryTable)
-        .innerJoin(categoryTable, eq(categoryTable.id, subjectCategoryTable.categoryId))
-        .where(inArray(subjectCategoryTable.subjectId, subjectIds)),
-    ]);
-    const concepts = await db
-      .select({ id: conceptTable.id, conceptGroupId: conceptTable.conceptGroupId, numberOfQuestions: conceptTable.numberOfQuestions })
-      .from(conceptTable)
-      .where(inArray(conceptTable.conceptGroupId, conceptGroups.map((g) => g.id)));
-
-    const conceptsByGroup = new Map<number, typeof concepts>();
-    for (const concept of concepts) {
-      const list = conceptsByGroup.get(concept.conceptGroupId) ?? [];
-      list.push(concept);
-      conceptsByGroup.set(concept.conceptGroupId, list);
-    }
-    const subjectNameById = new Map(subjects.map((s) => [s.id, s.name]));
-    const categoriesBySubject = new Map<number, { id: number; name: string }[]>();
-    for (const link of categoryLinks) {
-      const list = categoriesBySubject.get(link.subjectId) ?? [];
-      list.push({ id: link.id, name: link.name });
-      categoriesBySubject.set(link.subjectId, list);
-    }
-
-    const subjectMap = new Map<
-      number,
-      { id: number; name: string; category: { id: number; name: string }[]; conceptGroup: { id: number; name: string; mastery: number; numberOfQuestions: number }[] }
-    >();
-    for (const group of conceptGroups) {
-      let totalMastery = 0;
-      let totalCount = 0;
-      for (const concept of conceptsByGroup.get(group.id) ?? []) {
-        const mastery = masteryByConcept.get(concept.id) ?? 0;
-        totalMastery += mastery * concept.numberOfQuestions;
-        totalCount += concept.numberOfQuestions;
-      }
-
-      if (!subjectMap.has(group.subjectId))
-        subjectMap.set(group.subjectId, {
-          id: group.subjectId,
-          name: subjectNameById.get(group.subjectId) ?? '',
-          category: categoriesBySubject.get(group.subjectId) ?? [],
-          conceptGroup: [],
-        });
-      subjectMap.get(group.subjectId)!.conceptGroup.push({
-        id: group.id,
-        name: group.name,
-        mastery: totalCount > 0 ? totalMastery / totalCount : 0,
-        numberOfQuestions: totalCount,
-      });
-    }
-
-    return c.json([...subjectMap.values()] satisfies z.infer<typeof getUserStatsResponseSchema>);
+    return c.json(await loadUserStats(c.get('db'), user.id));
   })
   // Daily activity/mastery history, aggregated from the per-(user,
   // subject, day) rollups POST /reply upserts. userStatHistoryTable.date
@@ -566,44 +739,8 @@ export const user = new Hono<UserEnv>()
   .get('/history', requireUser, historyDoc, async (c) => {
     const user = c.get('user');
     console.log(`GET /api/user/history userId=${user.id}`);
-    const db = c.get('db');
 
-    const rows = await loadMasteryHistoryRows(db, user.id);
-
-    if (rows.length === 0)
-      return c.json({
-        totalAttempts: 0,
-        overallAccuracy: 0,
-        streakDays: 0,
-        activityMap: [],
-      } satisfies z.infer<typeof getUserHistoryResponseSchema>);
-
-    let totalAttempts = 0;
-    let totalCorrect = 0;
-    for (const row of rows) {
-      totalAttempts += row.dailyAttempts;
-      totalCorrect += row.dailyCorrect;
-    }
-
-    const dateSubjectMap = buildDateSubjectMap(rows);
-    const sortedDatesDesc = [...dateSubjectMap.keys()].sort().reverse();
-    const streakDays = computeStreak(sortedDatesDesc);
-
-    const activityMap = [...dateSubjectMap.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, subjectEntries]) => ({
-        date,
-        count: [...subjectEntries.values()].reduce((sum, e) => sum + e.attempts, 0),
-      }));
-
-    const overallAccuracy = totalAttempts > 0 ? (totalCorrect / totalAttempts / 10) * 100 : 0;
-
-    return c.json({
-      totalAttempts,
-      overallAccuracy,
-      streakDays,
-      activityMap,
-    } satisfies z.infer<typeof getUserHistoryResponseSchema>);
+    return c.json(await loadUserHistory(c.get('db'), user.id));
   })
   /**
    * Grants or revokes a user's subscription. Admin only.
@@ -727,18 +864,67 @@ export const user = new Hono<UserEnv>()
     const [updated] = await db.select().from(userTable).where(eq(userTable.id, user.id));
     return c.json(toUserDto(updated) satisfies z.infer<typeof userSchema>);
   })
-  // Registered after the other static routes (/sync, /stats, /history, /me)
-  // -- as a dynamic segment, this would otherwise swallow requests to any
-  // of them (Hono matches routes in registration order, not by specificity).
+  // The three dynamic-segment routes come last, after the static ones
+  // (/sync, /stats, /history, /me): Hono matches in registration order
+  // rather than by specificity, so `/:id` registered earlier would
+  // swallow requests to any of them.
+  /**
+   * One user's learning record, for the admin page.
+   *
+   * Before `/:id` for readability rather than necessity -- that route's
+   * pattern is one segment, so `/7/analysis` could not reach it whichever
+   * order they are in.
+   *
+   * The query parameters are analysis's own schema, imported rather than
+   * restated: the two endpoints draw the same three sections, so a range
+   * one of them accepts and the other rejects would be a difference with
+   * no reason behind it.
+   */
+  .get(
+    '/:id/analysis',
+    requireAdmin,
+    getAnalysisDoc,
+    zValidator('query', overviewQuerySchema),
+    async (c) => {
+      const raw = c.req.param('id');
+      const query = c.req.valid('query');
+      console.log(
+        `GET /api/user/${raw}/analysis speedDays=${query.speedDays} riskLimit=${query.riskLimit} progressDays=${query.progressDays}`
+      );
+      const db = c.get('db');
+      const found = await findUserByParam(db, raw);
+
+      // Independent reads, so they run concurrently -- the admin page
+      // wants all three at once and the slowest one sets the cost.
+      const [stats, history, overview] = await Promise.all([
+        loadUserStats(db, found.id),
+        loadUserHistory(db, found.id),
+        loadAnalysisOverview(db, found.id, query),
+      ]);
+
+      return c.json({
+        user: toUserDto(found),
+        stats,
+        history,
+        overview,
+      } satisfies z.infer<typeof getUserAnalysisResponseSchema>);
+    }
+  )
+  /** One user's guardians, for the admin page. */
+  .get('/:id/guardian', requireAdmin, getGuardianDoc, async (c) => {
+    const raw = c.req.param('id');
+    console.log(`GET /api/user/${raw}/guardian`);
+    const db = c.get('db');
+    const found = await findUserByParam(db, raw);
+
+    return c.json({
+      user: toUserDto(found),
+      data: await loadUserGuardians(db, found.id),
+    } satisfies z.infer<typeof getUserGuardianResponseSchema>);
+  })
   .get('/:id', requireAdmin, getByIdDoc, async (c) => {
     const id = c.req.param('id');
     console.log(`GET /api/user/${id}`);
-    const [found] = await c
-      .get('db')
-      .select()
-      .from(userTable)
-      .where(eq(userTable.id, Number(id)));
-    if (found === undefined) throw new NotFoundError(`user ${id} not found`);
 
-    return c.json(toUserDto(found) satisfies z.infer<typeof userSchema>);
+    return c.json(toUserDto(await findUserByParam(c.get('db'), id)) satisfies z.infer<typeof userSchema>);
   });

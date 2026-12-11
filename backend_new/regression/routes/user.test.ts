@@ -9,22 +9,32 @@ import {
   vi,
 } from 'vitest';
 import { eq } from 'drizzle-orm';
+import type { z } from 'zod';
 import { app } from 'src/app';
 import { closeDb, getDb } from 'src/db/client';
 import {
   categoryTable,
+  charityCategoryTable,
   conceptGroupTable,
   conceptTable,
+  guardianTable,
   pointTransactionTable,
   subjectCategoryTable,
   subjectTable,
   userConceptStatTable,
+  userGuardianTable,
   userStatHistoryTable,
   userSubscriptionTable,
   userTable,
 } from 'src/db/schema';
+import { DEFAULT_GRANT_DAYS, GRANT_PLAN_CODE } from 'src/lib/subscription';
 import { ADMIN_EMAILS } from 'src/middleware/adminAuth';
-import { postUserSyncResponseSchema, userSchema } from 'src/routes/user';
+import {
+  getUserAnalysisResponseSchema,
+  getUserGuardianResponseSchema,
+  postUserSyncResponseSchema,
+  userSchema,
+} from 'src/routes/user';
 
 // The admin gate is exercised end-to-end in its own describe block below;
 // every other test just needs reads to succeed, so default the mocked
@@ -50,6 +60,10 @@ type UserDto = {
 const clearTable = async () => {
   const db = getDb();
   await db.delete(pointTransactionTable);
+  // Before both guardian and user: user_guardian holds a foreign key to
+  // each. guardian then has to go before charity_category, which it
+  // points at in turn.
+  await db.delete(userGuardianTable);
   await db.delete(userSubscriptionTable);
   await db.delete(userConceptStatTable);
   await db.delete(userStatHistoryTable);
@@ -59,6 +73,8 @@ const clearTable = async () => {
   await db.delete(subjectTable);
   await db.delete(categoryTable);
   await db.delete(userTable);
+  await db.delete(guardianTable);
+  await db.delete(charityCategoryTable);
 };
 
 // /stats and /history resolve the caller via requireUser (firebase_uid ->
@@ -702,6 +718,162 @@ describe('user routes', () => {
     });
   });
 
+  /**
+   * The admin grant, which had no test of its own until 2026-12-11 --
+   * the day its stored plan code changed from `monthly` to `grant` and
+   * the admin page started choosing a length.
+   */
+  describe('PUT /:id/subscription', () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    const putSubscription = (id: number | string, body: unknown) =>
+      app.request(`/api/user/${id}/subscription`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const periodsOf = (userId: number) =>
+      getDb().select().from(userSubscriptionTable).where(eq(userSubscriptionTable.userId, userId));
+
+    /** Days from now to `iso`, rounded -- the figure the admin asked for. */
+    const daysFromNow = (iso: string) =>
+      Math.round((new Date(iso).getTime() - Date.now()) / DAY_MS);
+
+    it('grants 30 days by default, stored under the grant plan code', async () => {
+      const userId = await seedUser();
+
+      const res = await putSubscription(userId, { active: true });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { active: boolean; plan: string; expiresAt: string };
+
+      // Not `monthly`. A code that is for sale would put a price and a
+      // charge date behind a period nobody paid for, and would make
+      // storedEndIncludesGrace subtract a grace that is not there.
+      expect(body).toMatchObject({ active: true, plan: GRANT_PLAN_CODE });
+      expect(daysFromNow(body.expiresAt)).toBe(DEFAULT_GRANT_DAYS);
+
+      const [period] = await periodsOf(userId);
+      expect(period.plan).toBe(GRANT_PLAN_CODE);
+      expect(period.status).toBe('active');
+      // What tells a granted period from a bought one, and what a
+      // backfill would have to key off.
+      expect(period.provider).toBeNull();
+    });
+
+    it('is not a plan anyone can be charged for', async () => {
+      // The other half of the same decision: the code the grant is
+      // stored under is absent from the sale catalog, so checkout cannot
+      // accept it however it is asked for.
+      const userId = await seedUser();
+      await putSubscription(userId, { active: true });
+      vi.mocked(verifyIdTokenUid).mockResolvedValue('fixture-uid');
+
+      const res = await app.request('/api/payment/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: GRANT_PLAN_CODE }),
+      });
+      // UNKNOWN_PLAN rather than a validation error: the body schema
+      // takes any string, and it is the catalog lookup that refuses --
+      // which is the guard that keeps working if the schema is widened.
+      expect(res.status).toBe(404);
+      expect(await res.json()).toMatchObject({ code: 'UNKNOWN_PLAN' });
+    });
+
+    it('honours the length the admin asked for', async () => {
+      const userId = await seedUser();
+
+      const body = (await (
+        await putSubscription(userId, { active: true, days: 90 })
+      ).json()) as { expiresAt: string };
+
+      expect(daysFromNow(body.expiresAt)).toBe(90);
+    });
+
+    it('changes nothing for a user who is already covered, and says so', async () => {
+      // Granting is idempotent -- it answers "make sure this user has
+      // access", so it cannot lengthen a live period. The response is
+      // then the period they already had, which is what lets the admin
+      // page tell the difference instead of reporting a 90-day grant it
+      // did not make.
+      const userId = await seedUser();
+      const first = (await (
+        await putSubscription(userId, { active: true, days: 10 })
+      ).json()) as { expiresAt: string };
+
+      const second = (await (
+        await putSubscription(userId, { active: true, days: 90 })
+      ).json()) as { expiresAt: string };
+
+      expect(second.expiresAt).toBe(first.expiresAt);
+      expect(daysFromNow(second.expiresAt)).toBe(10);
+      expect(await periodsOf(userId)).toHaveLength(1);
+    });
+
+    it('grants a fresh period once an earlier one has lapsed', async () => {
+      const userId = await seedUser();
+      await getDb().insert(userSubscriptionTable).values({
+        userId,
+        plan: GRANT_PLAN_CODE,
+        status: 'active',
+        currentPeriodStart: new Date(Date.now() - 60 * DAY_MS),
+        currentPeriodEnd: new Date(Date.now() - DAY_MS),
+        createdAt: new Date(),
+      });
+
+      const body = (await (
+        await putSubscription(userId, { active: true })
+      ).json()) as { active: boolean; expiresAt: string };
+
+      expect(body.active).toBe(true);
+      expect(daysFromNow(body.expiresAt)).toBe(DEFAULT_GRANT_DAYS);
+      // The lapsed row is closed rather than left `active`, which is what
+      // unique_active_subscription requires.
+      const periods = await periodsOf(userId);
+      expect(periods).toHaveLength(2);
+      expect(periods.filter((p) => p.status === 'active')).toHaveLength(1);
+    });
+
+    it('revokes by cancelling the period, keeping it as history', async () => {
+      const userId = await seedUser();
+      await putSubscription(userId, { active: true });
+
+      const res = await putSubscription(userId, { active: false });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ active: false, plan: null, expiresAt: null });
+
+      // Cancelled, not deleted: the row is the record that they ever had
+      // access at all.
+      const [period] = await periodsOf(userId);
+      expect(period.status).toBe('cancelled');
+    });
+
+    it('rejects a days value outside the accepted range', async () => {
+      const userId = await seedUser();
+
+      expect((await putSubscription(userId, { active: true, days: 0 })).status).toBe(400);
+      expect((await putSubscription(userId, { active: true, days: 3651 })).status).toBe(400);
+      expect(await periodsOf(userId)).toHaveLength(0);
+    });
+
+    it('404s an unknown user', async () => {
+      expect((await putSubscription(999999, { active: true })).status).toBe(404);
+    });
+
+    it('rejects a non-admin caller', async () => {
+      const userId = await seedUser();
+
+      vi.mocked(verifyIdToken).mockResolvedValue(null);
+      expect((await putSubscription(userId, { active: true })).status).toBe(401);
+
+      vi.mocked(verifyIdToken).mockResolvedValue('someone-else@example.com');
+      expect((await putSubscription(userId, { active: true })).status).toBe(403);
+
+      expect(await periodsOf(userId)).toHaveLength(0);
+    });
+  });
+
   describe('PUT /:id/points', () => {
     const putPoints = (id: number | string, body: unknown) =>
       app.request(`/api/user/${id}/points`, {
@@ -829,6 +1001,311 @@ describe('user routes', () => {
       expect((await putPoints(userId, { delta: 10 })).status).toBe(403);
 
       expect((await readUser(userId)).totalPoints).toBe(10);
+    });
+  });
+
+  /**
+   * The two admin per-user views.
+   *
+   * What these pin, beyond the shapes: that they report *another* user's
+   * record (the point of the endpoints), that they do it through the
+   * admin allowlist rather than requireUser, and that the subject of the
+   * view needs no subscription of their own -- the three sections behind
+   * GET /api/analysis/overview are reported whatever they have bought,
+   * because this is support and moderation rather than a feature being
+   * handed out.
+   */
+  describe('admin per-user views', () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const daysAgo = (n: number) => new Date(Date.now() - n * DAY_MS);
+    const dateOnly = (d: Date) => d.toISOString().slice(0, 10);
+
+    // Deliberately not `seedUser`: that one is the caller requireUser
+    // resolves, and the whole question here is whether an admin can read
+    // somebody who is not them.
+    const seedSubject = async (uid = 'subject-uid') => {
+      const [{ insertId }] = await getDb().insert(userTable).values({
+        firebaseUid: uid,
+        email: `${uid}@example.com`,
+        name: 'subject user',
+        totalPoints: 120,
+        lifetimePoints: 300,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      return insertId;
+    };
+
+    let speciesSeq = 0;
+
+    const seedOwnedGuardian = async (
+      userId: number,
+      { level = 1, xp = 0, withCategory = true } = {}
+    ) => {
+      const db = getDb();
+      speciesSeq += 1;
+      const categoryName = `公益類別 ${speciesSeq}`;
+      const categoryId = withCategory
+        ? (
+            await db.insert(charityCategoryTable).values({
+              code: `cause-${speciesSeq}`,
+              name: categoryName,
+              sortOrder: 0,
+              isActive: true,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            })
+          )[0].insertId
+        : null;
+      const [{ insertId: speciesId }] = await db.insert(guardianTable).values({
+        code: `species-${speciesSeq}`,
+        name: `蛋 ${speciesSeq}`,
+        cost: 20,
+        sortOrder: 0,
+        isActive: true,
+        categoryId,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      await db.insert(userGuardianTable).values({
+        userId,
+        guardianId: speciesId,
+        level,
+        xp,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      return { speciesId, categoryId, categoryName };
+    };
+
+    describe('GET /:id/analysis', () => {
+      const seedLearningRecord = async (userId: number) => {
+        const db = getDb();
+        const [{ insertId: subjectId }] = await db
+          .insert(subjectTable)
+          .values({ name: '數學', createdAt: new Date() });
+        const [{ insertId: groupId }] = await db
+          .insert(conceptGroupTable)
+          .values({ name: 'fixture group', subjectId, createdAt: new Date() });
+        const [{ insertId: conceptId }] = await db
+          .insert(conceptTable)
+          .values({ name: '二次函數', conceptGroupId: groupId, numberOfQuestions: 4, createdAt: new Date() });
+        await db.insert(userConceptStatTable).values({
+          userId,
+          conceptId,
+          mastery: 6,
+          attemptCount: 10,
+          // Far enough back that the retention curve puts this concept in
+          // the high-risk band, so the section has something to report.
+          lastAttemptAt: daysAgo(30),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+        await db.insert(userStatHistoryTable).values({
+          userId,
+          subjectId,
+          date: dateOnly(daysAgo(0)),
+          weightedMastery: 6,
+          dailyAttempts: 3,
+          dailyCorrect: 24,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+        return { subjectId, groupId, conceptId };
+      };
+
+      it('rejects a caller with no valid identity, and a non-admin one', async () => {
+        const subjectId = await seedSubject();
+
+        vi.mocked(verifyIdToken).mockResolvedValue(null);
+        expect((await app.request(`/api/user/${subjectId}/analysis`)).status).toBe(401);
+
+        vi.mocked(verifyIdToken).mockResolvedValue('someone-else@example.com');
+        expect((await app.request(`/api/user/${subjectId}/analysis`)).status).toBe(403);
+      });
+
+      it('404s an unknown id, and a non-numeric one rather than erroring on it', async () => {
+        expect((await app.request('/api/user/999999/analysis')).status).toBe(404);
+        expect((await app.request('/api/user/not-a-number/analysis')).status).toBe(404);
+      });
+
+      it("reports another user's stats, history and all three analysis sections", async () => {
+        const userId = await seedSubject();
+        const { subjectId, groupId, conceptId } = await seedLearningRecord(userId);
+
+        const res = await app.request(`/api/user/${userId}/analysis`);
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as z.infer<typeof getUserAnalysisResponseSchema>;
+
+        expect(body.user).toMatchObject({
+          id: userId,
+          email: 'subject-uid@example.com',
+          totalPoints: 120,
+          lifetimePoints: 300,
+        });
+
+        expect(body.stats).toHaveLength(1);
+        expect(body.stats[0]).toMatchObject({ id: subjectId, name: '數學' });
+        expect(body.stats[0].conceptGroup).toEqual([
+          { id: groupId, name: 'fixture group', mastery: 6, numberOfQuestions: 4 },
+        ]);
+
+        expect(body.history.totalAttempts).toBe(3);
+        // 24 / 3 / 10 * 100
+        expect(body.history.overallAccuracy).toBeCloseTo(80, 10);
+        expect(body.history.activityMap).toEqual([{ date: dateOnly(daysAgo(0)), count: 3 }]);
+
+        expect(body.overview.progress.overall.at(-1)).toEqual({
+          date: dateOnly(daysAgo(0)),
+          weightedMastery: 6,
+        });
+        expect(body.overview.progress.subjects).toMatchObject([
+          { subjectId, subjectName: '數學' },
+        ]);
+        expect(body.overview.forgettingRisk).toMatchObject([
+          { conceptId, concept: '二次函數', subject: '數學', mastery: 6, level: 'high' },
+        ]);
+        // Nothing has been answered, so there is no median to compare --
+        // an empty section, not a missing one.
+        expect(body.overview.speed).toEqual([]);
+      });
+
+      it('does not mix in a second user whose record sits beside it', async () => {
+        const userId = await seedSubject();
+        await seedLearningRecord(userId);
+        const otherId = await seedSubject('other-subject-uid');
+        await seedLearningRecord(otherId);
+
+        const body = (await (
+          await app.request(`/api/user/${userId}/analysis`)
+        ).json()) as z.infer<typeof getUserAnalysisResponseSchema>;
+
+        expect(body.user.id).toBe(userId);
+        expect(body.stats).toHaveLength(1);
+        expect(body.overview.forgettingRisk).toHaveLength(1);
+      });
+
+      it('passes the day ranges through, and rejects one out of range', async () => {
+        const userId = await seedSubject();
+        await seedLearningRecord(userId);
+
+        const ok = await app.request(`/api/user/${userId}/analysis?progressDays=1&riskLimit=1`);
+        expect(ok.status).toBe(200);
+        const body = (await ok.json()) as z.infer<typeof getUserAnalysisResponseSchema>;
+        expect(body.overview.progress.overall).toHaveLength(1);
+
+        expect((await app.request(`/api/user/${userId}/analysis?progressDays=400`)).status).toBe(400);
+        expect((await app.request(`/api/user/${userId}/analysis?riskLimit=101`)).status).toBe(400);
+      });
+
+      it('sends exactly what the OpenAPI document describes', async () => {
+        const userId = await seedSubject();
+        await seedLearningRecord(userId);
+
+        const body: unknown = await (await app.request(`/api/user/${userId}/analysis`)).json();
+
+        const parsed = getUserAnalysisResponseSchema.safeParse(body);
+        expect(parsed.error?.issues ?? []).toEqual([]);
+        expect(parsed.success).toBe(true);
+        expect(Object.keys(body as object).sort()).toEqual([
+          'history',
+          'overview',
+          'stats',
+          'user',
+        ]);
+        expect(Object.keys((body as { overview: object }).overview).sort()).toEqual([
+          'forgettingRisk',
+          'progress',
+          'speed',
+        ]);
+      });
+    });
+
+    describe('GET /:id/guardian', () => {
+      it('rejects a caller with no valid identity, and a non-admin one', async () => {
+        const userId = await seedSubject();
+
+        vi.mocked(verifyIdToken).mockResolvedValue(null);
+        expect((await app.request(`/api/user/${userId}/guardian`)).status).toBe(401);
+
+        vi.mocked(verifyIdToken).mockResolvedValue('someone-else@example.com');
+        expect((await app.request(`/api/user/${userId}/guardian`)).status).toBe(403);
+      });
+
+      it('404s an unknown id, and a non-numeric one rather than erroring on it', async () => {
+        expect((await app.request('/api/user/999999/guardian')).status).toBe(404);
+        expect((await app.request('/api/user/not-a-number/guardian')).status).toBe(404);
+      });
+
+      it('reports an empty collection for a user who owns nothing', async () => {
+        const userId = await seedSubject();
+
+        const res = await app.request(`/api/user/${userId}/guardian`);
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as z.infer<typeof getUserGuardianResponseSchema>;
+        expect(body.data).toEqual([]);
+        expect(body.user.id).toBe(userId);
+      });
+
+      it("reports that user's guardians only, with the level, XP and category", async () => {
+        const userId = await seedSubject();
+        const { speciesId, categoryId, categoryName } = await seedOwnedGuardian(userId, {
+          level: 2,
+          xp: 300,
+        });
+        const otherId = await seedSubject('other-subject-uid');
+        await seedOwnedGuardian(otherId);
+
+        const res = await app.request(`/api/user/${userId}/guardian`);
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as z.infer<typeof getUserGuardianResponseSchema>;
+
+        expect(body.data).toHaveLength(1);
+        expect(body.data[0]).toMatchObject({
+          guardianId: speciesId,
+          level: 2,
+          xp: 300,
+          category: { id: categoryId, name: categoryName },
+        });
+        // The balance is not repeated beside the collection the way
+        // GET /api/guardian repeats it -- the user row carries it.
+        expect(body).not.toHaveProperty('totalPoints');
+        expect(body.user.totalPoints).toBe(120);
+      });
+
+      it('reports a null category for a species tied to none, rather than dropping the guardian', async () => {
+        const userId = await seedSubject();
+        await seedOwnedGuardian(userId, { withCategory: false });
+
+        const body = (await (
+          await app.request(`/api/user/${userId}/guardian`)
+        ).json()) as z.infer<typeof getUserGuardianResponseSchema>;
+
+        expect(body.data).toHaveLength(1);
+        expect(body.data[0].category).toBeNull();
+      });
+
+      it('sends exactly what the OpenAPI document describes', async () => {
+        const userId = await seedSubject();
+        await seedOwnedGuardian(userId, { level: 3, xp: 10 });
+
+        const body: unknown = await (await app.request(`/api/user/${userId}/guardian`)).json();
+
+        const parsed = getUserGuardianResponseSchema.safeParse(body);
+        expect(parsed.error?.issues ?? []).toEqual([]);
+        expect(parsed.success).toBe(true);
+        expect(Object.keys(body as object).sort()).toEqual(['data', 'user']);
+        expect(Object.keys((body as { data: object[] }).data[0]).sort()).toEqual([
+          'category',
+          'code',
+          'guardianId',
+          'id',
+          'level',
+          'name',
+          'nextLevelXp',
+          'xp',
+        ]);
+      });
     });
   });
 

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, apiFetch, apiPut, LIMIT } from '@/lib/api'
 import { formatNumber } from '@/lib/number'
+import { formatTaiwanDate } from '@/lib/subscription'
 import Pagination from '@/components/Pagination'
 import {
   Button,
@@ -33,6 +34,20 @@ import type {
 // A testing affordance, so the amounts are the ones worth typing once:
 // enough to redeem something, and enough to not bother again for a while.
 const PRESET_AMOUNTS = [100, 1000]
+
+/**
+ * The grant lengths worth one click, mirroring what is on sale: the
+ * day-pass catalogue is 30 / 90 / 365, so a comp lines up with something
+ * a user could otherwise have bought. Any other length is typable.
+ */
+const GRANT_DAY_PRESETS = [30, 90, 365]
+
+/**
+ * The server's own default, restated here only as the dialog's starting
+ * value. It is not sent as a fallback -- the dialog always sends a
+ * number -- so the two cannot disagree about what a grant is.
+ */
+const DEFAULT_GRANT_DAYS = 30
 
 const input =
   'w-full rounded-md border border-brown-300 bg-white px-3 py-2 text-sm text-black-900 outline-none focus:border-blue-700'
@@ -87,6 +102,14 @@ export default function UserClient() {
   // debit is routine, and blanking the page behind the modal for it
   // would lose the admin's place.
   const [pointsError, setPointsError] = useState<string | null>(null)
+  // The grant dialog: which user, how many days, and what came back.
+  const [grantUserId, setGrantUserId] = useState<number | null>(null)
+  const [grantDays, setGrantDays] = useState(DEFAULT_GRANT_DAYS)
+  const [grantError, setGrantError] = useState<string | null>(null)
+  const [grantResult, setGrantResult] = useState<{
+    requested: number
+    response: PutUserSubscriptionResponse
+  } | null>(null)
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
   const [loading, setLoading] = useState(true)
@@ -98,18 +121,52 @@ export default function UserClient() {
   // Patches the one row in place rather than refetching the page: a
   // reload would lose the admin's scroll position and re-sort, and the
   // response already says what the new state is.
-  const toggleSubscription = async (user: AdminUser) => {
+  const patchSubscription = (userId: number, next: PutUserSubscriptionResponse) =>
+    setUsers((prev) =>
+      (prev ?? []).map((u) => (u.id === userId ? { ...u, subscription: next } : u))
+    )
+
+  /**
+   * Opens a period of `days`, as the `grant` plan.
+   *
+   * Separate from revoking, and not a toggle any more: granting takes a
+   * length, so it goes through a dialog, while revoking needs nothing
+   * and stays one click.
+   *
+   * The reply is kept rather than only applied to the row, because the
+   * API is idempotent: a user who still holds a period is unchanged, and
+   * the `expiresAt` that comes back is then the period they already had
+   * instead of the one that was asked for. The dialog says which
+   * happened -- without that, asking for 90 days and getting silence
+   * looks like it worked.
+   */
+  const grantSubscription = async (user: AdminUser, days: number) => {
+    setTogglingId(user.id)
+    setGrantError(null)
+    try {
+      const next = await apiPut<PutUserSubscriptionResponse>(`user/${user.id}/subscription`, {
+        active: true,
+        days,
+      })
+      patchSubscription(user.id, next)
+      setGrantResult({ requested: days, response: next })
+    } catch {
+      setGrantError(`無法開通 ${user.email ?? user.id} 的訂閱。`)
+    } finally {
+      setTogglingId(null)
+    }
+  }
+
+  const revokeSubscription = async (user: AdminUser) => {
     setTogglingId(user.id)
     setError(null)
     try {
       const next = await apiPut<PutUserSubscriptionResponse>(`user/${user.id}/subscription`, {
-        active: !user.subscription.active,
+        active: false,
       })
-      setUsers((prev) =>
-        (prev ?? []).map((u) => (u.id === user.id ? { ...u, subscription: next } : u))
-      )
+      patchSubscription(user.id, next)
     } catch {
-      setError(`無法切換 ${user.email ?? user.id} 的訂閱狀態。`)
+      setError(`無法取消 ${user.email ?? user.id} 的訂閱。`)
     } finally {
       setTogglingId(null)
     }
@@ -188,19 +245,41 @@ export default function UserClient() {
   }
 
   /**
-   * The two writes, rendered identically in the table's 操作 column and
-   * at the foot of each card. `stretch` is the only difference: in a card
-   * they share the full width, in a table cell they stay button-sized.
+   * The two writes and the two per-user views, rendered identically in
+   * the table's 操作 column and at the foot of each card. `stretch` is the
+   * only difference: in a card they share the full width, in a table cell
+   * they stay button-sized.
    *
    * The labels state what the click will do, not what the user currently
    * is -- the 是/否 pill already says that, and a button reading 訂閱
    * would be ambiguous about which way it goes.
+   *
+   * The two reads are links, not buttons: they navigate, and an admin
+   * comparing several users wants to open them in tabs. `?id=` rather
+   * than a path segment because the webapp is a static export -- see the
+   * note on the pages themselves.
    */
   const actions = (user: AdminUser, stretch = false) => (
-    <div className={`flex items-start gap-2 ${stretch ? 'w-full' : ''}`}>
+    // Four controls, so they wrap two by two rather than widening the
+    // table past the viewport: the cell needs a bound for flex-wrap to
+    // fire at all, and a card's full width already provides one.
+    <div
+      className={`flex flex-wrap items-start gap-2 ${stretch ? 'w-full' : 'max-w-[152px]'}`}
+    >
+      {/* Revoking is one click; granting opens a dialog, because it has
+          to say how many days and report what the idempotent API did. */}
       <button
         type="button"
-        onClick={() => toggleSubscription(user)}
+        onClick={() => {
+          if (user.subscription.active) {
+            void revokeSubscription(user)
+            return
+          }
+          setGrantError(null)
+          setGrantResult(null)
+          setGrantDays(DEFAULT_GRANT_DAYS)
+          setGrantUserId(user.id)
+        }}
         disabled={togglingId === user.id}
         className={`${actionButton} ${stretch ? 'flex-1' : ''}`}
       >
@@ -222,10 +301,41 @@ export default function UserClient() {
       >
         {twoLines('調整點數')}
       </button>
+      <a
+        href={`/admin/user/analysis/?id=${user.id}`}
+        className={`${actionButton} ${stretch ? 'flex-1' : ''}`}
+      >
+        {twoLines('學習分析')}
+      </a>
+      <a
+        href={`/admin/user/guardian/?id=${user.id}`}
+        className={`${actionButton} ${stretch ? 'flex-1' : ''}`}
+      >
+        {twoLines('精靈狀態')}
+      </a>
     </div>
   )
 
   const pointsUser = (users ?? []).find((u) => u.id === pointsUserId) ?? null
+  const grantUser = (users ?? []).find((u) => u.id === grantUserId) ?? null
+
+  /**
+   * Days between now and the period the server reports, rounded.
+   *
+   * Compared with what was asked for rather than trusted: granting is
+   * idempotent, so a user who is already covered keeps the period they
+   * had, and this is how the dialog can tell that apart from a grant it
+   * actually made. One day of slack, because the server measures from
+   * its own clock and this one measures from the browser's.
+   */
+  const grantedDays =
+    grantResult === null || grantResult.response.expiresAt === null
+      ? null
+      : Math.round(
+          (new Date(grantResult.response.expiresAt).getTime() - Date.now()) / 86_400_000
+        )
+  const grantUnchanged =
+    grantResult !== null && grantedDays !== null && grantedDays < grantResult.requested - 1
 
   if (loading && users === null) {
     return <LoadingState />
@@ -402,6 +512,82 @@ export default function UserClient() {
         totalPages={totalPages}
         onChange={(p) => load(p, sortColumn, sortDirection)}
       />
+
+      {grantUser && (
+        <Modal
+          title={`開通訂閱 — ${grantUser.email ?? grantUser.name ?? `#${grantUser.id}`}`}
+          onClose={() => setGrantUserId(null)}
+        >
+          <div className="flex flex-col gap-4">
+            <p className="text-xs text-black-500">
+              開通的期間沒有付款，會以「贈送訂閱」方案記錄，使用者看到的是「權益不會自動續訂」，
+              也不會被扣款。到期後自動恢復免費會員。
+            </p>
+
+            <Field
+              label="開通天數"
+              hint="已經有未到期權益的使用者不會被延長 —— 開通只負責「確保有權益」，不會疊加天數。"
+            >
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                value={grantDays}
+                onChange={(e) => setGrantDays(Number(e.target.value))}
+                className={input}
+                autoFocus
+              />
+            </Field>
+
+            <div className="flex gap-2">
+              {GRANT_DAY_PRESETS.map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => setGrantDays(days)}
+                  className="rounded border border-brown-300 px-2 py-1 text-xs text-black-500 transition hover:bg-beige-200"
+                >
+                  {days} 天
+                </button>
+              ))}
+            </div>
+
+            {grantError && <ErrorState>{grantError}</ErrorState>}
+
+            {/* What the server actually did, which is not always what was
+                asked: the two differ for a user who was already covered. */}
+            {grantResult && grantResult.response.expiresAt !== null && (
+              <p className="text-sm text-black-700">
+                {grantUnchanged ? (
+                  <>
+                    這位使用者原本就有未到期的權益，<strong>沒有變更</strong>：權益到{' '}
+                    {formatTaiwanDate(grantResult.response.expiresAt)}
+                    （約 {grantedDays} 天）。要延長請先取消訂閱再重新開通。
+                  </>
+                ) : (
+                  <>
+                    已開通 {grantResult.requested} 天，權益到{' '}
+                    {formatTaiwanDate(grantResult.response.expiresAt)}。
+                  </>
+                )}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setGrantUserId(null)}>
+                關閉
+              </Button>
+              <Button
+                onClick={() => grantSubscription(grantUser, grantDays)}
+                loading={togglingId === grantUser.id}
+                disabled={grantDays < 1 || grantDays > 3650}
+              >
+                開通
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {pointsUser && (
         <Modal

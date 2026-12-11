@@ -117,6 +117,62 @@
   box-shadow: var(--shadow-spirit-card);
 }
 
+/* Question content lists.
+ *
+ * Every element that renders a question's HTML carries `prose` (or
+ * `prose-sm`) -- adaptive, reply, admin/question, admin/question-report
+ * and admin/subject/new-question. That class comes from
+ * @tailwindcss/typography, which this project does NOT install, and
+ * deliberately so: the plugin would take over the whole reading
+ * column -- type scale, leading, paragraph spacing, headings, tables --
+ * and fight the spirit tokens those screens already set. So `prose` is
+ * an inert class name, and the only thing it has to do is undo
+ * Preflight.
+ *
+ * Preflight sets `ol, ul, menu { list-style: none }` and, through the
+ * universal `margin: 0; padding: 0`, strips the indent and spacing too.
+ * QUESTION.md tells the question author to use <ol>/<ul> for any
+ * enumeration, so without this a numbered list renders as flush-left
+ * prose with no numbers at all -- and worse, differently from the
+ * Facebook image, which is built by htmlSnapshot.ts outside Tailwind and
+ * therefore keeps the browser defaults. The spacing below is matched to
+ * that file's `p, ol, ul { margin: 0 0 6px }` so a question reads the
+ * same in the app and in the published post.
+ *
+ * Unlayered on purpose: Preflight lives in `@layer base`, and unlayered
+ * rules win over layered ones regardless of specificity.
+ */
+.prose ol {
+  list-style: decimal;
+  margin: 0 0 0.75em;
+  padding-left: 1.6em;
+}
+
+.prose ul {
+  list-style: disc;
+  margin: 0 0 0.75em;
+  padding-left: 1.6em;
+}
+
+.prose li {
+  margin: 0.15em 0;
+}
+
+/* A nested list closes against its parent item, not with a gap. */
+.prose ol ol,
+.prose ol ul,
+.prose ul ul,
+.prose ul ol {
+  margin-bottom: 0;
+}
+
+/* The last block inside the content box never adds trailing space --
+   adaptive already does this with an arbitrary variant, the other four
+   screens did not. */
+.prose > :last-child {
+  margin-bottom: 0;
+}
+
 .react-activity-calendar__tooltip-arrow {
   fill: var(--color-spirit-paper);
   stroke: var(--color-spirit-line);

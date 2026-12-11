@@ -16,11 +16,15 @@
 CREATE TABLE IF NOT EXISTS castor.user_subscription (
     id INT UNSIGNED AUTO_INCREMENT,
     user_id INT UNSIGNED NOT NULL,
-    -- monthly (recurring agreement), or days30/days90/days365 (a day
-    -- pass, which inserts a period here the same way a renewal does).
-    -- `annual` was retired on 2026-11-10 and may still appear in an old
-    -- row: entitlement reads only status and the dates, so it keeps
-    -- working, and nothing matches on this value to grant access.
+    -- monthly (recurring agreement), days30/days90/days365 (a day pass,
+    -- which inserts a period here the same way a renewal does), or grant
+    -- (handed out from /admin/user, no payment behind it -- deliberately
+    -- not a code the sale catalog has, so nothing can charge for it).
+    -- Not an ENUM: a code the catalog no longer offers has to keep
+    -- rendering, and `annual` was retired on 2026-11-10 while this table
+    -- was still VARCHAR. Entitlement reads only status and the dates, so
+    -- an unrecognised code keeps working and nothing matches on this
+    -- value to grant access.
     plan VARCHAR(32) NOT NULL,
     status VARCHAR(16) NOT NULL, -- active, cancelled, expired, past_due
     current_period_start DATETIME(3) NOT NULL,

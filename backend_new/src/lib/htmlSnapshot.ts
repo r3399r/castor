@@ -26,11 +26,17 @@ const wrapHtml = (content: string) => `<!DOCTYPE html>
        optional here: the Lambda Chromium image ships essentially no
        system fonts, so anything not downloaded renders as tofu. -->
   <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@400;700&family=Tinos:ital,wght@0,400;0,700;1,400&family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet">
+  <!-- A single $ is deliberately not a delimiter -- see the comment in
+       webapp/components/MathJaxProvider.tsx for why, and keep the two in
+       step: a question that renders correctly in the app and wrongly in
+       the posted image is the worst of the three outcomes, because the
+       image cannot be replaced once published. The four backslashes are
+       this template literal's doubling of the two the browser needs. -->
   <script>
     window.MathJax = {
       tex: {
-        inlineMath: [['$', '$'], ['\\\\(', '\\\\)']],
-        displayMath: [['$$', '$$'], ['\\\\[', '\\\\]']],
+        inlineMath: [['\\\\(', '\\\\)']],
+        displayMath: [['\\\\[', '\\\\]']],
       },
     };
   </script>
