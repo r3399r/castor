@@ -6,6 +6,7 @@ import {
   MASTERY_PRIOR_ATTEMPTS,
   ACCURACY_WEIGHT,
   RECENT_WEIGHT,
+  RECENT_PRIOR_ATTEMPTS,
 } from 'src/lib/mastery';
 
 /**
@@ -23,16 +24,21 @@ import {
  * wrong, so its arithmetic should fail here if it drifts.
  */
 describe('computeMastery', () => {
+  // A record of all-10s or all-0s has recent == accuracy, so the Kr
+  // shrinkage is a no-op on these and the worked numbers below are the
+  // same ones the pre-Kr formula produced.
   const afterPerfect = (n: number) =>
-    computeMastery({ accuracy: 10, recentPerformance: 10, attemptCount: n });
+    computeMastery({ accuracy: 10, weightedSum: 10 * n, decaySum: n, attemptCount: n });
   const afterFailed = (n: number) =>
-    computeMastery({ accuracy: 0, recentPerformance: 0, attemptCount: n });
+    computeMastery({ accuracy: 0, weightedSum: 0, decaySum: n, attemptCount: n });
 
   it('returns the bare prior with no evidence', () => {
-    expect(computeMastery({ accuracy: 0, recentPerformance: 0, attemptCount: 0 })).toBe(MASTERY_PRIOR);
+    expect(computeMastery({ accuracy: 0, weightedSum: 0, decaySum: 0, attemptCount: 0 })).toBe(MASTERY_PRIOR);
     // Negative is not reachable from the table (attempt_count is
     // UNSIGNED), but the function is total rather than trusting that.
-    expect(computeMastery({ accuracy: 10, recentPerformance: 10, attemptCount: -1 })).toBe(MASTERY_PRIOR);
+    expect(computeMastery({ accuracy: 10, weightedSum: 10, decaySum: 1, attemptCount: -1 })).toBe(
+      MASTERY_PRIOR
+    );
   });
 
   it('does not treat one correct answer as near-mastery', () => {
@@ -88,19 +94,53 @@ describe('computeMastery', () => {
     // perfect record at high n must be able to approach 10, and the
     // pre-renormalisation pair (summing to 0.8) could not.
     expect(
-      computeMastery({ accuracy: 10, recentPerformance: 10, attemptCount: 1e6 })
+      computeMastery({ accuracy: 10, weightedSum: 1e7, decaySum: 1e6, attemptCount: 1e6 })
     ).toBeCloseTo(10, 4);
   });
 
   it('weights recent performance apart from lifetime accuracy', () => {
-    // Someone who has improved: same attempts, same prior, but the
-    // decayed recent figure is higher than the lifetime one.
-    const improving = computeMastery({ accuracy: 4, recentPerformance: 9, attemptCount: 20 });
-    const declining = computeMastery({ accuracy: 9, recentPerformance: 4, attemptCount: 20 });
-    expect(improving).toBeGreaterThan(computeMastery({ accuracy: 4, recentPerformance: 4, attemptCount: 20 }));
+    // decay_sum settles at ~7.5 for someone answering daily (the 1/e
+    // period is 7 days), so that is the realistic weight the Kr=3 prior
+    // competes against: it damps the trend without silencing it.
+    const DAILY = 7.5;
+    const improving = computeMastery({ accuracy: 4, weightedSum: 9 * DAILY, decaySum: DAILY, attemptCount: 20 });
+    const declining = computeMastery({ accuracy: 9, weightedSum: 4 * DAILY, decaySum: DAILY, attemptCount: 20 });
+    const flat = computeMastery({ accuracy: 4, weightedSum: 4 * DAILY, decaySum: DAILY, attemptCount: 20 });
+    expect(improving).toBeGreaterThan(flat);
     // Accuracy still carries the larger share, so a strong lifetime
     // record outranks a strong recent one.
     expect(declining).toBeGreaterThan(improving);
+  });
+
+  it('does not let one answer after a long gap decide mastery', () => {
+    // The Kr=3 fix. decay_sum collapses to ~1 after a long absence (at
+    // 60 days away the surviving weight is exp(-60/7) = 2e-4), so
+    // weighted_sum/decay_sum WAS the comeback answer and nothing else.
+    // This user sat at mastery 4.40 on 20 answers averaging 5.
+    const comeback = (score: number) =>
+      computeMastery({
+        accuracy: (100 + score) / 21,
+        weightedSum: score,
+        decaySum: 1,
+        attemptCount: 21,
+      });
+    expect(comeback(10)).toBeCloseTo(4.976, 3);
+    expect(comeback(0)).toBeCloseTo(3.87, 3);
+    // 1.11 points, against 3.27 before Kr -- and both now land nearer
+    // the 4.40 he left at than the old formula's 6.06 / 2.79 did.
+    expect(comeback(10) - comeback(0)).toBeCloseTo(1.106, 3);
+  });
+
+  it('falls back on lifetime accuracy when there is no recent evidence', () => {
+    // The shrinkage target is accuracy, not MASTERY_PRIOR: with
+    // decay_sum at 0 the trend term goes quiet rather than guessing at
+    // a beginner, so the result matches a recent figure that merely
+    // restates the lifetime one.
+    const quiet = computeMastery({ accuracy: 7, weightedSum: 0, decaySum: 0, attemptCount: 20 });
+    expect(quiet).toBe(computeMastery({ accuracy: 7, weightedSum: 7 * 7.5, decaySum: 7.5, attemptCount: 20 }));
+    expect(Number.isFinite(quiet)).toBe(true);
+    // decay_sum + Kr is why that division is safe at all.
+    expect(RECENT_PRIOR_ATTEMPTS).toBeGreaterThan(0);
   });
 });
 

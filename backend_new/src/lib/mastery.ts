@@ -15,7 +15,8 @@
  * Mastery is an *estimate of skill*, shrunk toward a prior by how much
  * evidence there is for it:
  *
- *     skill   = 0.625 x accuracy + 0.375 x recentPerformance
+ *     recent  = (weighted_sum + Kr x accuracy) / (decay_sum + Kr)
+ *     skill   = 0.625 x accuracy + 0.375 x recent
  *     w       = n / (n + MASTERY_PRIOR_ATTEMPTS)
  *     mastery = w x skill + (1 - w) x MASTERY_PRIOR
  *
@@ -94,10 +95,11 @@
  *     SET mastery =
  *             (attempt_count / (attempt_count + 5.0e0)) *
  *                 (0.625e0 * (scoring_total / attempt_count)
- *                  + 0.375e0 * (weighted_sum / decay_sum))
+ *                  + 0.375e0 * ((weighted_sum + 3.0e0 * (scoring_total / attempt_count))
+ *                               / (decay_sum + 3.0e0)))
  *             + (1 - attempt_count / (attempt_count + 5.0e0)) * 2.0e0,
  *         updated_at = CURRENT_TIMESTAMP(3)
- *     WHERE attempt_count > 0 AND decay_sum > 0;
+ *     WHERE attempt_count > 0;
  *
  * Two things that cost measurement to find out, so they are recorded
  * here rather than rediscovered:
@@ -144,6 +146,24 @@ export const ACCURACY_WEIGHT = 0.625;
 export const RECENT_WEIGHT = 1 - ACCURACY_WEIGHT;
 
 /**
+ * Lifetime accuracy's weight as `recent`'s own prior, in decayed
+ * attempts:
+ *
+ *     recent = (weighted_sum + Kr x accuracy) / (decay_sum + Kr)
+ *
+ * `decay_sum` falls back toward 1 after a gap, which left `recent`
+ * equal to the single comeback answer: for a user sitting at mastery
+ * 4.40, one question after 60 days away decided between 6.06 and 2.79.
+ * With Kr = 3 the same coin flip spans 4.98 to 3.87.
+ *
+ * The target is lifetime accuracy rather than MASTERY_PRIOR so that
+ * thin recent evidence makes the trend term go quiet (recent restates
+ * accuracy) instead of guessing at a beginner. It also means
+ * `decay_sum + Kr` is never 0.
+ */
+export const RECENT_PRIOR_ATTEMPTS = 3;
+
+/**
  * E-folding period, in days, for the recent-performance decay: an
  * attempt's weight in `weighted_sum`/`decay_sum` falls by 1/e every
  * seven days.
@@ -182,18 +202,22 @@ export const evidenceWeight = (attemptCount: number): number =>
  */
 export const computeMastery = ({
   accuracy,
-  recentPerformance,
+  weightedSum,
+  decaySum,
   attemptCount,
 }: {
   /** `scoring_total / attempt_count`, 0-10. */
   accuracy: number;
-  /** `weighted_sum / decay_sum`, 0-10. */
-  recentPerformance: number;
+  /** `weighted_sum`: scores decayed toward the present. */
+  weightedSum: number;
+  /** `decay_sum`: the same decay applied to 1 per attempt. */
+  decaySum: number;
   /** `attempt_count`, this answer included. */
   attemptCount: number;
 }): number => {
   if (attemptCount <= 0) return MASTERY_PRIOR;
-  const skill = ACCURACY_WEIGHT * accuracy + RECENT_WEIGHT * recentPerformance;
+  const recent = (weightedSum + RECENT_PRIOR_ATTEMPTS * accuracy) / (decaySum + RECENT_PRIOR_ATTEMPTS);
+  const skill = ACCURACY_WEIGHT * accuracy + RECENT_WEIGHT * recent;
   const w = evidenceWeight(attemptCount);
   return w * skill + (1 - w) * MASTERY_PRIOR;
 };

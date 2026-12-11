@@ -260,10 +260,15 @@ Ebbinghaus 形狀：自上次作答起指數衰減，衰減速度被熟練度拖
 而它的公式在 [`src/lib/mastery.ts`](backend_new/src/lib/mastery.ts)：
 
 ```
+recent  = (weighted_sum + 3 × accuracy) / (decay_sum + 3)
 skill   = 0.625 × accuracy + 0.375 × recent
 w       = n / (n + 5)
 mastery = w × skill + (1 − w) × 2
 ```
+
+`recent` 那一行的 3 是 Kr（2026-12-11 加的）：久沒練之後 `decay_sum` 會塌回 1 附近，
+不收縮的話回歸的第一題就等於整個 `recent`。這一頁顯示的數字因此在中斷後回來時穩定得多，
+但**穩定狀態的值沒有變**。
 
 **2026-12-10 改版前是 `0.5 × accuracy + 0.3 × recent + 0.2 × exposure`。**
 對這一頁的連帶影響如下。那次改版剛好沒有任何使用者受影響（正式庫當時還沒有資料，

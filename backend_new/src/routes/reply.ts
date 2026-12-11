@@ -254,7 +254,8 @@ const upsertConceptStat = async (db: Db, userId: number, conceptId: number, scor
 
   const mastery = computeMastery({
     accuracy: scoringTotal / attemptCount,
-    recentPerformance: weightedSum / decaySum,
+    weightedSum,
+    decaySum,
     attemptCount,
   });
 
